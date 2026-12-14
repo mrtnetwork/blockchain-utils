@@ -45,10 +45,10 @@ use bu_curves::curve::edwards_bls12::{EdwardsBls12Point, EdwardsBls12Scalar};
 
 use crate::builder::{Builder, CBool, CField, ExecError};
 use crate::credits_record::{
-    validate_point, CCreditsRecord, CCreditsRecordInputId, CreditsRecordInputId,
-    CreditsRecordVersion,
+    encryption_randomizers, validate_point, CCreditsRecord, CCreditsRecordInputId,
+    CreditsRecordInputId, CreditsRecordVersion,
 };
-use crate::poseidon::{hash_psd2, hash_psd8, hash_to_scalar_psd4, hash_to_scalar_psd8};
+use crate::poseidon::{hash_psd2, hash_psd4, hash_psd8, hash_to_scalar_psd4, hash_to_scalar_psd8};
 use crate::values::{g_scalar_multiply, CAddress, CGroup, CScalar, CU64};
 
 /// The LE bits of a plaintext literal: the two constant literal
@@ -243,10 +243,11 @@ pub struct CreditsRecordInput {
 /// A request argument with its matching kind of input ID.
 pub enum CreditsRequestInput {
     Public { value: CInputValue, id: Fr },
+    Private { value: CInputValue, id: Fr },
     Record(CreditsRecordInput),
 }
 
-/// Inputs for a credits request with records or public plaintext.
+/// Inputs for a credits request with records and plaintext arguments.
 pub struct CreditsRequestInputs {
     pub authorization: RequestAuthorization,
     pub inputs: Vec<CreditsRequestInput>,
@@ -255,11 +256,12 @@ pub struct CreditsRequestInputs {
 /// An argument retained in circuit form for the credits function body.
 pub enum InjectedCreditsRequestInput {
     Public(InjectedInput),
+    Private(InjectedInput),
     Record(CCreditsRecord),
 }
 
 enum InjectedCreditsInputId {
-    Public(CField),
+    Plaintext(CField),
     Record(CCreditsRecordInputId),
 }
 
@@ -392,9 +394,39 @@ fn check_public_input_id(
     b.is_equal(id, &hash)
 }
 
+fn check_private_input_id(
+    b: &mut Builder,
+    function_id: &CField,
+    tvk: &CField,
+    input: &InjectedInput,
+    index: usize,
+    id: &CField,
+) -> Result<CBool, ExecError> {
+    let input_index = b.constant(Fr::from_u64(index as u64));
+    let view_key = hash_psd4(b, &[function_id.clone(), tvk.clone(), input_index])?;
+    let count = match input {
+        InjectedInput::Address(_) | InjectedInput::Field(_) => 2,
+        InjectedInput::U64(_) => 1,
+    };
+    // Reference encryption derives the stream before decomposing and packing the literal.
+    let randomizers = encryption_randomizers(b, &view_key, count)?;
+    let fields = input.to_fields(b)?;
+    if fields.len() != randomizers.len() {
+        return Err(ExecError::InvalidLength);
+    }
+    let ciphertext: Vec<_> = fields
+        .into_iter()
+        .zip(&randomizers)
+        .map(|(plaintext, randomizer)| plaintext.add(randomizer))
+        .collect();
+    let hash = hash_psd8(b, &ciphertext)?;
+    b.is_equal(id, &hash)
+}
+
 struct InputCheckContext<'a> {
     function_id: &'a CField,
     tcm: &'a CField,
+    tvk: &'a CField,
     signer: &'a CAddress,
     sk_tag: &'a CField,
     challenge: &'a CScalar,
@@ -414,9 +446,16 @@ fn check_credits_input_ids(
     let mut valid = CBool::constant(true);
     for (index, (input, id)) in inputs.iter().zip(ids).enumerate() {
         let check = match (input, id) {
-            (InjectedCreditsRequestInput::Public(input), InjectedCreditsInputId::Public(id)) => {
+            (InjectedCreditsRequestInput::Public(input), InjectedCreditsInputId::Plaintext(id)) => {
                 message.push(id.clone());
                 check_public_input_id(b, context.function_id, context.tcm, input, index, id)?
+            }
+            (
+                InjectedCreditsRequestInput::Private(input),
+                InjectedCreditsInputId::Plaintext(id),
+            ) => {
+                message.push(id.clone());
+                check_private_input_id(b, context.function_id, context.tvk, input, index, id)?
             }
             (InjectedCreditsRequestInput::Record(record), InjectedCreditsInputId::Record(id)) => {
                 let (check, fields) = id.check_with_signature(
@@ -535,7 +574,7 @@ pub fn build_request(b: &mut Builder, inp: &RequestInputs) -> Result<RequestCirc
     )
 }
 
-/// Builds the request segment for credits calls with owned records and public plaintext.
+/// Builds the request segment for credits calls with owned records or plaintext.
 pub fn build_credits_request(
     b: &mut Builder,
     request: &CreditsRequestInputs,
@@ -558,6 +597,10 @@ pub fn build_credits_request(
         if let CreditsRequestInput::Public {
             value: CInputValue::Address(point),
             ..
+        }
+        | CreditsRequestInput::Private {
+            value: CInputValue::Address(point),
+            ..
         } = input
         {
             validate_point(point)?;
@@ -573,6 +616,9 @@ pub fn build_credits_request(
                 .map(|input| match input {
                     CreditsRequestInput::Public { value, .. } => Ok(
                         InjectedCreditsRequestInput::Public(value.inject_private(b)?),
+                    ),
+                    CreditsRequestInput::Private { value, .. } => Ok(
+                        InjectedCreditsRequestInput::Private(value.inject_private(b)?),
                     ),
                     CreditsRequestInput::Record(record) => Ok(InjectedCreditsRequestInput::Record(
                         CCreditsRecord::new_private(
@@ -591,8 +637,9 @@ pub fn build_credits_request(
                 .inputs
                 .iter()
                 .map(|input| match input {
-                    CreditsRequestInput::Public { id, .. } => {
-                        Ok(InjectedCreditsInputId::Public(b.new_public(*id)))
+                    CreditsRequestInput::Public { id, .. }
+                    | CreditsRequestInput::Private { id, .. } => {
+                        Ok(InjectedCreditsInputId::Plaintext(b.new_public(*id)))
                     }
                     CreditsRequestInput::Record(record) => Ok(InjectedCreditsInputId::Record(
                         CCreditsRecordInputId::new(b, &record.id)?,
@@ -636,6 +683,7 @@ fn build_request_using<Input, Id>(
     let input_context = InputCheckContext {
         function_id: &function_id_f,
         tcm: &tcm_f,
+        tvk: &tvk_f,
         signer: &signer,
         sk_tag: &sk_tag_f,
         challenge: &challenge,

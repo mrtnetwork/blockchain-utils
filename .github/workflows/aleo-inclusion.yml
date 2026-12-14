@@ -72,5 +72,5 @@ jobs:
         with:
           persist-credentials: false
       - name: Compare credits transfer with snarkVM
-        working-directory: ci/aleo/transfer-private-to-public-oracle
+        working-directory: ci/aleo/transfer-oracle
         run: cargo +stable run --locked --release

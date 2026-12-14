@@ -53,3 +53,7 @@ pub mod request;
 pub mod response;
 pub mod transfer_private_to_public;
 pub use transfer_private_to_public::build_transfer_private_to_public;
+pub mod transfer_private;
+pub mod transfer_public_to_private;
+pub use transfer_private::build_transfer_private;
+pub use transfer_public_to_private::build_transfer_public_to_private;

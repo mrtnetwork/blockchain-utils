@@ -81,7 +81,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9fbc20b310af70d896f74cdccc2f12b5d6d9cd7edea5abfd823038279703b30"
 
 [[package]]
-name = "aleo-transfer-private-to-public-oracle"
+name = "aleo-transfer-oracle"
 version = "0.1.0"
 dependencies = [
  "anyhow",

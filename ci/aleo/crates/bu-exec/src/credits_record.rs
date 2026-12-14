@@ -165,8 +165,7 @@ impl CCreditsRecord {
         b: &mut Builder,
         record_view_key: &CField,
     ) -> Result<CCreditsRecordCiphertext, ExecError> {
-        let domain = b.constant(domain_fr_from_bytes(ENCRYPTION_DOMAIN));
-        let randomizers = hash_many_psd::<8>(b, &[domain, record_view_key.clone()], 2)?;
+        let randomizers = encryption_randomizers(b, record_view_key, 2)?;
         let owner = self.owner.group().x().add(&randomizers[0]);
 
         let mut amount_bits = self.microcredits_plaintext_bits_le();
@@ -311,6 +310,15 @@ fn private_version_bits(
 fn record_randomizer(b: &mut Builder, tvk: &CField, register: u64) -> Result<CScalar, ExecError> {
     let index = b.constant(Fr::from_u64(register));
     hash_to_scalar_psd2(b, &[tvk.clone(), index])
+}
+
+pub(crate) fn encryption_randomizers(
+    b: &mut Builder,
+    view_key: &CField,
+    count: usize,
+) -> Result<Vec<CField>, ExecError> {
+    let domain = b.constant(domain_fr_from_bytes(ENCRYPTION_DOMAIN));
+    hash_many_psd::<8>(b, &[domain, view_key.clone()], count)
 }
 
 pub(crate) fn validate_point(point: &EdwardsBls12Point) -> Result<(), ExecError> {

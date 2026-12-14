@@ -1,5 +1,5 @@
 [package]
-name = "aleo-transfer-private-to-public-oracle"
+name = "aleo-transfer-oracle"
 version = "0.1.0"
 edition = "2021"
 publish = false

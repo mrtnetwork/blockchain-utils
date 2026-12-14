@@ -10,14 +10,12 @@ use crate::request::{
     build_credits_request, CInputValue, CreditsRequestInput, CreditsRequestInputs,
     InjectedCreditsRequestInput, InjectedInput, RequestCircuit,
 };
-use crate::response::{response_future_output_id, CFuture};
+use crate::response::{response_record_then_future_ids, CFuture};
 use crate::values::{CAddress, CU64};
 
 const PROGRAM_ID: &str = "credits.aleo";
 const FUNCTION_NAME: &str = "transfer_private_to_public";
 const CHANGE_REGISTER: u64 = 4;
-const NUM_INPUTS: usize = 3;
-const FUTURE_OUTPUT_INDEX: usize = 1;
 
 /// The authorized request, change record, finalize future, and public output IDs.
 pub struct TransferPrivateToPublicCircuit {
@@ -28,13 +26,6 @@ pub struct TransferPrivateToPublicCircuit {
     pub future_output_id: CField,
     /// The numbers of constraints appended by the request, function, and response.
     pub segment_constraints: [usize; 3],
-}
-
-struct ResponseContext<'a> {
-    signer: &'a CAddress,
-    tvk: &'a CField,
-    tcm: &'a CField,
-    function_id: &'a CField,
 }
 
 struct TransferOutputs {
@@ -51,7 +42,7 @@ fn build_outputs(
     record: &CCreditsRecord,
     recipient: &CAddress,
     amount: &CU64,
-    context: ResponseContext<'_>,
+    request: &RequestCircuit<InjectedCreditsRequestInput>,
 ) -> Result<TransferOutputs, ExecError> {
     let function_start = b.num_constraints();
     let change = record.microcredits().sub_checked(b, amount)?;
@@ -59,7 +50,7 @@ fn build_outputs(
         b,
         record.owner().clone(),
         change,
-        context.tvk,
+        &request.tvk,
         CHANGE_REGISTER,
     )?;
 
@@ -72,17 +63,8 @@ fn build_outputs(
         ],
     };
     let response_start = b.num_constraints();
-    let record_output_id = change_record
-        .to_output_id(b, context.tvk, CHANGE_REGISTER, context.signer)?
-        .allocate_public(b)?;
-    let future_output_id = response_future_output_id(
-        b,
-        context.function_id,
-        &future,
-        context.tcm,
-        NUM_INPUTS,
-        FUTURE_OUTPUT_INDEX,
-    )?;
+    let (record_output_id, future_output_id) =
+        response_record_then_future_ids(b, request, &change_record, CHANGE_REGISTER, &future)?;
     Ok(TransferOutputs {
         change_record,
         record_output_id,
@@ -138,18 +120,7 @@ pub fn build_transfer_private_to_public(
         return Err(ExecError::InvalidLength);
     };
 
-    let outputs = build_outputs(
-        b,
-        record,
-        recipient,
-        amount,
-        ResponseContext {
-            signer: &request.signer,
-            tvk: &request.tvk,
-            tcm: &request.tcm,
-            function_id: &request.function_id,
-        },
-    )?;
+    let outputs = build_outputs(b, record, recipient, amount, &request)?;
     Ok(TransferPrivateToPublicCircuit {
         request,
         change_record: outputs.change_record,

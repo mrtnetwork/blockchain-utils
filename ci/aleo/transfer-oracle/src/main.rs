@@ -8,7 +8,10 @@ use bu_exec::request::{
     CInputValue, CreditsRecordInput, CreditsRequestInput, CreditsRequestInputs,
     RequestAuthorization,
 };
-use bu_exec::{build_transfer_private_to_public, compute_function_id_value, Builder};
+use bu_exec::{
+    build_transfer_private, build_transfer_private_to_public, build_transfer_public_to_private,
+    compute_function_id_value, Builder,
+};
 use rand::{rngs::StdRng, SeedableRng};
 use snarkvm_algorithms::r1cs::{
     errors::SynthesisError, ConstraintSynthesizer, ConstraintSystem, Index as AlgIndex,
@@ -27,8 +30,45 @@ use std::{collections::BTreeMap, sync::Arc};
 type N = MainnetV0;
 type A = snarkvm_circuit::AleoV0;
 const PROGRAM: &str = "credits.aleo";
-const FUNCTION: &str = "transfer_private_to_public";
 const SEGMENTS: [&str; 3] = ["request", "function", "response"];
+
+#[derive(Clone, Copy)]
+enum Transfer {
+    PrivateToPublic,
+    PublicToPrivate,
+    Private,
+}
+
+impl Transfer {
+    fn name(self) -> &'static str {
+        match self {
+            Self::PrivateToPublic => "transfer_private_to_public",
+            Self::PublicToPrivate => "transfer_public_to_private",
+            Self::Private => "transfer_private",
+        }
+    }
+
+    fn input_types(self) -> &'static [&'static str] {
+        match self {
+            Self::PrivateToPublic => &["credits.record", "address.public", "u64.public"],
+            Self::PublicToPrivate => &["address.private", "u64.public"],
+            Self::Private => &["credits.record", "address.private", "u64.private"],
+        }
+    }
+
+    fn allocate(self, builder: &mut Builder, request: &CreditsRequestInputs) -> Result<[usize; 3]> {
+        let segments = match self {
+            Self::PrivateToPublic => build_transfer_private_to_public(builder, request)
+                .map(|circuit| circuit.segment_constraints),
+            Self::PublicToPrivate => build_transfer_public_to_private(builder, request)
+                .map(|circuit| circuit.segment_constraints),
+            Self::Private => {
+                build_transfer_private(builder, request).map(|circuit| circuit.segment_constraints)
+            }
+        };
+        segments.map_err(|err| anyhow!("BU transfer build failed: {err}"))
+    }
+}
 
 fn bu_fr(field: &impl ToBytes) -> Result<Fr> {
     let bytes = field.to_bytes_le()?;
@@ -134,33 +174,37 @@ impl<F: snarkvm_fields::Field> ConstraintSystem<F> for CaptureCS<F> {
 }
 
 fn fixture(
-    version: CreditsRecordVersion,
+    transfer: Transfer,
+    record_version: Option<CreditsRecordVersion>,
 ) -> Result<(PrivateKey<N>, Request<N>, CreditsRequestInputs)> {
     let program_id: ProgramID<N> = PROGRAM.parse()?;
-    let function = FUNCTION.parse()?;
-    let input_types: [ValueType<N>; 3] = [
-        "credits.record".parse()?,
-        "address.public".parse()?,
-        "u64.public".parse()?,
-    ];
+    let function = transfer.name().parse()?;
+    let input_types = transfer
+        .input_types()
+        .iter()
+        .map(|name| name.parse::<ValueType<N>>())
+        .collect::<Result<Vec<_>>>()?;
     let account = PrivateKey::<N>::try_from(Field::from_u64(1))?;
     let owner = Address::try_from(&account)?;
     let recipient = Address::try_from(&PrivateKey::<N>::try_from(Field::from_u64(2))?)?;
     let nonce = Group::<N>::generator().double();
     let balance = 1000;
     let amount = 250;
-    let entry = Entry::Private(Plaintext::from(Literal::U64(U64::new(balance))));
-    let record = Record::<N, Plaintext<N>>::from_plaintext(
-        Owner::Private(Plaintext::from(Literal::Address(owner))),
-        [("microcredits".parse()?, entry)].into_iter().collect(),
-        nonce,
-        U8::new(version as u8),
-    )?;
-    let inputs = [
-        Value::Record(record),
+    let mut inputs = Vec::with_capacity(input_types.len());
+    if let Some(version) = record_version {
+        let entry = Entry::Private(Plaintext::from(Literal::U64(U64::new(balance))));
+        let record = Record::<N, Plaintext<N>>::from_plaintext(
+            Owner::Private(Plaintext::from(Literal::Address(owner))),
+            [("microcredits".parse()?, entry)].into_iter().collect(),
+            nonce,
+            U8::new(version as u8),
+        )?;
+        inputs.push(Value::Record(record));
+    }
+    inputs.extend([
         Value::Plaintext(Plaintext::from(Literal::Address(recipient))),
         Value::Plaintext(Plaintext::from(Literal::U64(U64::new(amount)))),
-    ];
+    ]);
     let request = Request::<N>::sign(
         &account,
         program_id,
@@ -178,11 +222,50 @@ fn fixture(
         request.verify(&input_types, true, None),
         "synthetic request verification failed"
     );
-    let [InputID::Record(commitment, gamma, view_key, serial, tag), InputID::Public(recipient_id), InputID::Public(amount_id)] =
-        request.input_ids()
-    else {
-        anyhow::bail!("unexpected request input IDs");
-    };
+
+    let credits_inputs = request
+        .inputs()
+        .iter()
+        .zip(request.input_ids())
+        .map(|(input, id)| match (input, id) {
+            (Value::Record(_), InputID::Record(commitment, gamma, view_key, serial, tag)) => {
+                Ok(CreditsRequestInput::Record(CreditsRecordInput {
+                    owner: bu_point(*owner.to_group())?,
+                    nonce: bu_point(nonce)?,
+                    version: record_version.context("record version missing")?,
+                    microcredits: balance,
+                    id: CreditsRecordInputId {
+                        commitment: bu_fr(commitment)?,
+                        gamma: bu_point(*gamma)?,
+                        record_view_key: bu_fr(view_key)?,
+                        serial_number: bu_fr(serial)?,
+                        tag: bu_fr(tag)?,
+                    },
+                }))
+            }
+            (Value::Plaintext(Plaintext::Literal(literal, ..)), id) => {
+                let value = match literal {
+                    Literal::Address(address) => {
+                        CInputValue::Address(bu_point(*address.to_group())?)
+                    }
+                    Literal::U64(amount) => CInputValue::U64(**amount),
+                    _ => anyhow::bail!("unexpected plaintext type"),
+                };
+                match id {
+                    InputID::Public(id) => Ok(CreditsRequestInput::Public {
+                        value,
+                        id: bu_fr(id)?,
+                    }),
+                    InputID::Private(id) => Ok(CreditsRequestInput::Private {
+                        value,
+                        id: bu_fr(id)?,
+                    }),
+                    _ => anyhow::bail!("unexpected plaintext input ID type"),
+                }
+            }
+            _ => anyhow::bail!("unexpected request input type"),
+        })
+        .collect::<Result<Vec<_>>>()?;
     let signature = request.signature();
     let credits = CreditsRequestInputs {
         authorization: RequestAuthorization {
@@ -198,31 +281,9 @@ fn fixture(
             tcm: bu_fr(request.tcm())?,
             scm: bu_fr(request.scm())?,
             is_root: true,
-            function_id: compute_function_id_value(N::ID, PROGRAM, "aleo", FUNCTION),
+            function_id: compute_function_id_value(N::ID, PROGRAM, "aleo", transfer.name()),
         },
-        inputs: vec![
-            CreditsRequestInput::Record(CreditsRecordInput {
-                owner: bu_point(*owner.to_group())?,
-                nonce: bu_point(nonce)?,
-                version,
-                microcredits: balance,
-                id: CreditsRecordInputId {
-                    commitment: bu_fr(commitment)?,
-                    gamma: bu_point(*gamma)?,
-                    record_view_key: bu_fr(view_key)?,
-                    serial_number: bu_fr(serial)?,
-                    tag: bu_fr(tag)?,
-                },
-            }),
-            CreditsRequestInput::Public {
-                value: CInputValue::Address(bu_point(*recipient.to_group())?),
-                id: bu_fr(recipient_id)?,
-            },
-            CreditsRequestInput::Public {
-                value: CInputValue::U64(amount),
-                id: bu_fr(amount_id)?,
-            },
-        ],
+        inputs: credits_inputs,
     };
     Ok((account, request, credits))
 }
@@ -243,8 +304,17 @@ fn normalized(terms: impl IntoIterator<Item = (usize, Fr)>) -> BTreeMap<usize, [
         .collect()
 }
 
-fn compare(process: &Process<N>, version: CreditsRecordVersion) -> Result<()> {
-    let (account, request, credits) = fixture(version)?;
+fn compare(
+    process: &Process<N>,
+    transfer: Transfer,
+    version: Option<CreditsRecordVersion>,
+) -> Result<()> {
+    let (account, request, credits) = fixture(transfer, version)?;
+    let label = match version {
+        Some(version) => format!("{} V{}", transfer.name(), version as u8),
+        None => transfer.name().to_owned(),
+    };
+    println!("Comparing {label}");
     let stack = process.get_stack(request.program_id())?;
     let assignments: Assignments<N> = Arc::new(parking_lot::RwLock::new(Vec::new()));
     let call_stack = CallStack::PackageRun(vec![request], account, assignments.clone());
@@ -280,9 +350,7 @@ fn compare(process: &Process<N>, version: CreditsRecordVersion) -> Result<()> {
     );
 
     let mut b = Builder::new();
-    let transfer = build_transfer_private_to_public(&mut b, &credits)
-        .map_err(|err| anyhow!("BU transfer build failed: {err}"))?;
-    let actual_segments = transfer.segment_constraints;
+    let actual_segments = transfer.allocate(&mut b, &credits)?;
     let built = b.finish();
     ensure!(
         actual_segments == segments,
@@ -344,7 +412,7 @@ fn compare(process: &Process<N>, version: CreditsRecordVersion) -> Result<()> {
                 );
             }
         }
-        println!("{} {segment}: {count} identical rows", version as u8);
+        println!("{label} {segment}: {count} identical rows");
         offset = end;
     }
     ensure!(
@@ -352,8 +420,7 @@ fn compare(process: &Process<N>, version: CreditsRecordVersion) -> Result<()> {
         "identical circuit and assignment are unsatisfied"
     );
     println!(
-        "{}: {} assignment slots and {} public inputs matched",
-        version as u8,
+        "{label}: {} assignment slots and {} public inputs matched",
         built.assignment.len(),
         built.r1cs.num_public
     );
@@ -362,8 +429,22 @@ fn compare(process: &Process<N>, version: CreditsRecordVersion) -> Result<()> {
 
 fn main() -> Result<()> {
     let process = Process::<N>::load().map_err(|_| anyhow!("load the Mainnet process"))?;
-    for version in [CreditsRecordVersion::V0, CreditsRecordVersion::V1] {
-        compare(&process, version).with_context(|| format!("record version {}", version as u8))?;
+    let mut failures = 0;
+    for (transfer, version) in [
+        (Transfer::PrivateToPublic, Some(CreditsRecordVersion::V0)),
+        (Transfer::PrivateToPublic, Some(CreditsRecordVersion::V1)),
+        (Transfer::PublicToPrivate, None),
+        (Transfer::Private, Some(CreditsRecordVersion::V0)),
+        (Transfer::Private, Some(CreditsRecordVersion::V1)),
+    ] {
+        if let Err(error) = compare(&process, transfer, version) {
+            failures += 1;
+            eprintln!(
+                "{} with record version {version:?}: {error:#}",
+                transfer.name()
+            );
+        }
     }
+    ensure!(failures == 0, "{failures} transfer cases failed parity");
     Ok(())
 }

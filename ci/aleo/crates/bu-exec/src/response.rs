@@ -30,9 +30,10 @@ use alloc::vec::Vec;
 use bu_curves::curve::bls12_377::Fr;
 
 use crate::builder::{Builder, CBool, CField, ExecError};
+use crate::credits_record::{CCreditsRecord, CCreditsRecordOutputId};
 use crate::interpreter::CValue;
 use crate::poseidon::hash_psd8;
-use crate::request::literal_bits_with_prefix;
+use crate::request::{literal_bits_with_prefix, InjectedCreditsRequestInput, RequestCircuit};
 
 /// Const LE bits of `value` in `width` bits.
 fn const_bits_le(value: u64, width: usize) -> Vec<CBool> {
@@ -169,4 +170,26 @@ pub fn response_future_output_id(
     let out_public = b.new_public(h.value());
     b.enforce_equal(&out_public, &h)?;
     Ok(out_public)
+}
+
+/// Allocates the IDs of a credits record followed by a finalize future.
+pub(crate) fn response_record_then_future_ids(
+    b: &mut Builder,
+    request: &RequestCircuit<InjectedCreditsRequestInput>,
+    record: &CCreditsRecord,
+    record_register: u64,
+    future: &CFuture,
+) -> Result<(CCreditsRecordOutputId, CField), ExecError> {
+    let record_output_id = record
+        .to_output_id(b, &request.tvk, record_register, &request.signer)?
+        .allocate_public(b)?;
+    let future_output_id = response_future_output_id(
+        b,
+        &request.function_id,
+        future,
+        &request.tcm,
+        request.inputs.len(),
+        1,
+    )?;
+    Ok((record_output_id, future_output_id))
 }
