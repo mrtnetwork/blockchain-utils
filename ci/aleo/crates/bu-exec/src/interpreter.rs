@@ -1,6 +1,6 @@
-//! A minimal register interpreter for function bodies. This
-//! stage executes `async`, `assert.eq`/`assert.neq`, and
-//! `add` and `sub` on fields and checked `U64` values. For `async`, the
+//! A minimal register interpreter for function bodies. It executes `async`,
+//! `assert.eq`/`assert.neq`, `is.eq`/`is.neq`, field `add`, `sub`, `mul`
+//! and `square`, and checked `add` and `sub` on `U64` values. For `async`, the
 //! operands are loaded as circuit values and a [`CFuture`] is built from the
 //! current program id, the instruction's function name, and the
 //! argument values, and the future is stored into the
@@ -93,45 +93,16 @@ fn resolve_operand<'a>(
     }
 }
 
-/// Typed equality of two same-variant values (mismatched or
-/// unsupported variants yield [`ExecError::Unsupported`]).
-fn value_is_equal(b: &mut Builder, a: &CValue, other: &CValue) -> Result<CBool, ExecError> {
-    match (a, other) {
-        (CValue::U64(x), CValue::U64(y)) => x.is_equal(b, y),
-        (CValue::Field(x), CValue::Field(y)) => b.is_equal(x, y),
-        (CValue::Address(x), CValue::Address(y)) => x.is_equal(b, y),
-        (CValue::Bool(x), CValue::Bool(y)) => b.is_equal(&x.to_field(), &y.to_field()),
-        _ => Err(ExecError::Unsupported),
-    }
-}
-
-/// Typed inequality of two same-variant values.
-fn value_is_not_equal(b: &mut Builder, a: &CValue, other: &CValue) -> Result<CBool, ExecError> {
-    match (a, other) {
-        (CValue::U64(x), CValue::U64(y)) => x.is_not_equal(b, y),
-        (CValue::Field(x), CValue::Field(y)) => b.is_not_equal(x, y),
-        (CValue::Address(x), CValue::Address(y)) => x.is_not_equal(b, y),
-        (CValue::Bool(x), CValue::Bool(y)) => b.is_not_equal(&x.to_field(), &y.to_field()),
-        _ => Err(ExecError::Unsupported),
-    }
-}
-
-/// Execute one `assert.eq`/`assert.neq` instruction: compute the
-/// typed equality/inequality boolean of the two operands and
-/// enforce it equal to 1.
-fn execute_assert(
+fn compare_operands(
     b: &mut Builder,
     regs: &[Option<CValue>],
     instr: &Instruction,
     caller: &CAddress,
     signer: &CAddress,
-) -> Result<(), ExecError> {
+) -> Result<CBool, ExecError> {
     let [a, other] = instr.operands.as_slice() else {
         return Err(ExecError::Unsupported);
     };
-    if instr.dest.is_some() {
-        return Err(ExecError::Unsupported);
-    }
     let a = resolve_operand(regs, a, caller, signer)?;
     let other = resolve_operand(regs, other, caller, signer)?;
     let ty = a.plaintext_type();
@@ -139,13 +110,42 @@ fn execute_assert(
     {
         return Err(ExecError::Unsupported);
     }
-    let a = a.load(b)?;
-    let other = other.load(b)?;
-    let result = if instr.opcode == "assert.eq" {
-        value_is_equal(b, &a, &other)?
+    let yields_result = matches!(instr.opcode.as_str(), "is.eq" | "is.neq");
+    let compare_fields: fn(&mut Builder, &CField, &CField) -> Result<CBool, ExecError> =
+        if yields_result {
+            Builder::is_equal_for_comparison
+        } else {
+            Builder::is_equal
+        };
+    let equal = match (a.load(b)?, other.load(b)?) {
+        (CValue::U64(x), CValue::U64(y)) => x.is_equal_with(b, &y, compare_fields),
+        (CValue::Field(x), CValue::Field(y)) => compare_fields(b, &x, &y),
+        (CValue::Address(x), CValue::Address(y)) => {
+            x.group().is_equal_with(b, y.group(), compare_fields)
+        }
+        (CValue::Bool(x), CValue::Bool(y)) if yields_result => Ok(b.bool_xor(&x, &y)?.not()),
+        // Preserve the existing Boolean assertion relation.
+        (CValue::Bool(x), CValue::Bool(y)) => b.is_equal(&x.to_field(), &y.to_field()),
+        _ => return Err(ExecError::Unsupported),
+    }?;
+    if matches!(instr.opcode.as_str(), "assert.neq" | "is.neq") {
+        Ok(equal.not())
     } else {
-        value_is_not_equal(b, &a, &other)?
-    };
+        Ok(equal)
+    }
+}
+
+fn execute_assert(
+    b: &mut Builder,
+    regs: &[Option<CValue>],
+    instr: &Instruction,
+    caller: &CAddress,
+    signer: &CAddress,
+) -> Result<(), ExecError> {
+    if instr.dest.is_some() {
+        return Err(ExecError::Unsupported);
+    }
+    let result = compare_operands(b, regs, instr, caller, signer)?;
     let one = b.one();
     b.enforce_equal(&result.to_field(), &one)
 }
@@ -178,6 +178,39 @@ fn execute_arithmetic(
         } else {
             a.add(&other)
         })),
+        _ => Err(ExecError::Unsupported),
+    }
+}
+
+fn execute_field_product(
+    b: &mut Builder,
+    regs: &[Option<CValue>],
+    instr: &Instruction,
+    caller: &CAddress,
+    signer: &CAddress,
+) -> Result<CValue, ExecError> {
+    let (a, other) = match (instr.opcode.as_str(), instr.operands.as_slice()) {
+        ("mul", [a, other]) => (a, Some(other)),
+        ("square", [a]) => (a, None),
+        _ => return Err(ExecError::Unsupported),
+    };
+    let a = resolve_operand(regs, a, caller, signer)?;
+    let other = other
+        .map(|operand| resolve_operand(regs, operand, caller, signer))
+        .transpose()?;
+    if a.plaintext_type() != Some("field")
+        || other
+            .as_ref()
+            .is_some_and(|operand| operand.plaintext_type() != Some("field"))
+    {
+        return Err(ExecError::Unsupported);
+    }
+    let CValue::Field(a) = a.load(b)? else {
+        return Err(ExecError::Unsupported);
+    };
+    match other.map(|operand| operand.load(b)).transpose()? {
+        Some(CValue::Field(other)) => Ok(CValue::Field(b.mul(&a, &other)?)),
+        None => Ok(CValue::Field(b.square(&a)?)),
         _ => Err(ExecError::Unsupported),
     }
 }
@@ -302,9 +335,17 @@ pub fn execute_function_body(
                 execute_assert(b, regs, instr, caller, signer)?;
                 continue;
             }
+            "is.eq" | "is.neq" => {
+                check_destination(instr, next)?;
+                CValue::Bool(compare_operands(b, regs, instr, caller, signer)?)
+            }
             "add" | "sub" => {
                 check_destination(instr, next)?;
                 execute_arithmetic(b, regs, instr, caller, signer)?
+            }
+            "mul" | "square" => {
+                check_destination(instr, next)?;
+                execute_field_product(b, regs, instr, caller, signer)?
             }
             _ => return Err(ExecError::Unsupported),
         };

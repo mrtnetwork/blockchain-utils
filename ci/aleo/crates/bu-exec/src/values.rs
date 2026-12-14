@@ -475,8 +475,17 @@ impl CGroup {
 
 
     pub fn is_equal(&self, b: &mut Builder, other: &Self) -> Result<CBool, ExecError> {
-        let xb = b.is_equal(&self.x, &other.x)?;
-        let yb = b.is_equal(&self.y, &other.y)?;
+        self.is_equal_with(b, other, Builder::is_equal)
+    }
+
+    pub(crate) fn is_equal_with(
+        &self,
+        b: &mut Builder,
+        other: &Self,
+        compare_fields: impl Fn(&mut Builder, &CField, &CField) -> Result<CBool, ExecError>,
+    ) -> Result<CBool, ExecError> {
+        let xb = compare_fields(b, &self.x, &other.x)?;
+        let yb = compare_fields(b, &self.y, &other.y)?;
         b.bool_and(&xb, &yb)
     }
 
@@ -678,6 +687,15 @@ impl CU64 {
 
 
     pub fn is_equal(&self, b: &mut Builder, other: &Self) -> Result<CBool, ExecError> {
+        self.is_equal_with(b, other, Builder::is_equal)
+    }
+
+    pub(crate) fn is_equal_with(
+        &self,
+        b: &mut Builder,
+        other: &Self,
+        compare_fields: impl Fn(&mut Builder, &CField, &CField) -> Result<CBool, ExecError>,
+    ) -> Result<CBool, ExecError> {
         if self.is_constant() && other.is_constant() {
             let mut out = b.const_bool(true);
             for (x, y) in self.bits_le.iter().zip(other.bits_le.iter()) {
@@ -686,7 +704,9 @@ impl CU64 {
             }
             Ok(out)
         } else {
-            b.is_equal(&self.to_field(b), &other.to_field(b))
+            let left = self.to_field(b);
+            let right = other.to_field(b);
+            compare_fields(b, &left, &right)
         }
     }
 

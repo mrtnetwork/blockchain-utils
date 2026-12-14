@@ -556,6 +556,15 @@ impl Builder {
 
 
     pub fn is_not_equal(&mut self, a: &CField, b: &CField) -> Result<CBool, ExecError> {
+        self.is_not_equal_inner(a, b, false)
+    }
+
+    fn is_not_equal_inner(
+        &mut self,
+        a: &CField,
+        b: &CField,
+        fold_constant_delta: bool,
+    ) -> Result<CBool, ExecError> {
         if a.is_constant() && b.is_constant() {
             return Ok(self.const_bool(!fr_eq(&a.value(), &b.value())));
         }
@@ -564,7 +573,11 @@ impl Builder {
         let neq = self.bool_from_field_var(&neq_field);
         let delta = a.sub(b);
         let inverse = delta.value().invert().unwrap_or_else(|_| Fr::one());
-        let multiplier = self.new_private(inverse);
+        let multiplier = if fold_constant_delta && delta.is_constant() {
+            self.constant(inverse)
+        } else {
+            self.new_private(inverse)
+        };
         self.enforce(&delta, &multiplier, &neq_field)?;
         let not_neq = neq.not().to_field();
         let zero = self.zero();
@@ -575,6 +588,16 @@ impl Builder {
 
     pub fn is_equal(&mut self, a: &CField, b: &CField) -> Result<CBool, ExecError> {
         Ok(self.is_not_equal(a, b)?.not())
+    }
+
+    /// Result-producing comparisons use a constant inverse for a constant LC
+    /// difference, even when the operands themselves contain variables.
+    pub(crate) fn is_equal_for_comparison(
+        &mut self,
+        a: &CField,
+        b: &CField,
+    ) -> Result<CBool, ExecError> {
+        Ok(self.is_not_equal_inner(a, b, true)?.not())
     }
 
 
