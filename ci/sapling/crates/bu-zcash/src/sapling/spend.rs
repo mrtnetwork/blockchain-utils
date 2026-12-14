@@ -1,0 +1,50 @@
+//! Sapling Output witness and ordered public fields.
+
+use bu_curves::curve::bls::Scalar;
+use alloc::vec;
+use alloc::vec::Vec;
+
+/// Sapling Output statement public values (5 Fr after packing).
+///
+/// Order matches the reference implementation.synthesize`:
+/// `cv.u, cv.v, epk.u, epk.v, cm.u`.
+#[derive(Clone, Debug)]
+pub struct OutputPublicInputs {
+    pub cv_u: [u8; 32],
+    pub cv_v: [u8; 32],
+    pub epk_u: [u8; 32],
+    pub epk_v: [u8; 32],
+    /// Note commitment u-coordinate only.
+    pub cm_u: [u8; 32],
+}
+
+/// Number of Fr public inputs for Sapling Output.
+pub const OUTPUT_NUM_PUBLIC: usize = 5;
+
+/// Private witness for Output — mirrors the reference implementation
+#[derive(Clone, Debug)]
+pub struct OutputWitness {
+    pub value: u64,
+    pub rcv: [u8; 32],
+    pub g_d: [u8; 32],
+    pub pk_d: [u8; 32],
+    pub rcm: [u8; 32],
+    pub esk: [u8; 32],
+}
+
+fn fr_from_le32(bytes: &[u8; 32]) -> Scalar {
+    let mut be = *bytes;
+    be.reverse();
+    Scalar::from_bytes_be(&be).unwrap_or_else(|_| Scalar::zero())
+}
+
+/// Pack Output public inputs: `cv_u, cv_v, epk_u, epk_v, cm_u`.
+pub fn pack_output_public_inputs(pi: &OutputPublicInputs) -> Vec<Scalar> {
+    vec![
+        fr_from_le32(&pi.cv_u),
+        fr_from_le32(&pi.cv_v),
+        fr_from_le32(&pi.epk_u),
+        fr_from_le32(&pi.epk_v),
+        fr_from_le32(&pi.cm_u),
+    ]
+}

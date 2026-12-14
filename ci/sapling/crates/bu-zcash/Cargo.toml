@@ -1,0 +1,18 @@
+[package]
+name = "bu-zcash"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+bu-core = { path = "../bu-core", version = "0.1.0", default-features = false }
+bu-curves = { path = "../bu-curves", version = "0.1.0", default-features = false }
+bu-groth16 = { path = "../bu-groth16", version = "0.1.0", default-features = false }
+
+[features]
+default = ["std", "zcash-sapling"]
+alloc = ["bu-core/alloc", "bu-curves/alloc", "bu-groth16/alloc"]
+std = ["alloc", "bu-core/std", "bu-curves/std", "bu-groth16/std"]
+groth16 = ["alloc", "bu-groth16/groth16"]
+groth16-prover = ["groth16", "bu-groth16/groth16-prover", "bu-curves/groth16-prover"]
+zcash-sapling = ["groth16-prover"]
