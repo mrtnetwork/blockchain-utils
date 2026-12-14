@@ -8,8 +8,8 @@
 //! mirroring snarkVM's async execution, which is constraint
 //! free). The asserts compute the typed equality/inequality
 //! boolean and enforce it equal to 1. Result-producing comparisons also
-//! accept scalar and group registers. Boolean operators are `not`, `and`,
-//! `or`, `xor`, `nand`, and `nor`. A Boolean can be cast to a field.
+//! accept scalar and group registers. `not`, `and`, `or`, and `xor` support
+//! Booleans and `U64`. `nand` and `nor` take Booleans. A Boolean can be cast to a field.
 
 use alloc::string::ToString;
 use alloc::vec::Vec;
@@ -266,13 +266,13 @@ fn execute_ternary(
     }
 }
 
-fn execute_boolean_operation(
+fn execute_bitwise_operation(
     b: &mut Builder,
     regs: &[Option<CValue>],
     instr: &Instruction,
     caller: &CAddress,
     signer: &CAddress,
-) -> Result<CBool, ExecError> {
+) -> Result<CValue, ExecError> {
     let opcode = instr.opcode.as_str();
     let (first, second) = match (opcode, instr.operands.as_slice()) {
         ("not", [first]) => (first, None),
@@ -283,22 +283,40 @@ fn execute_boolean_operation(
     let second = second
         .map(|operand| resolve_operand(regs, operand, caller, signer))
         .transpose()?;
-    if first.plaintext_type() != Some("boolean")
-        || second
-            .as_ref()
-            .is_some_and(|operand| operand.plaintext_type() != Some("boolean"))
+    let kind = first.plaintext_type();
+    if !matches!(
+        (opcode, kind),
+        (_, Some("boolean")) | ("not" | "and" | "or" | "xor", Some("u64"))
+    ) || second
+        .as_ref()
+        .is_some_and(|operand| operand.plaintext_type() != kind)
     {
         return Err(ExecError::Unsupported);
     }
-    let CValue::Bool(first) = first.load(b)? else {
-        return Err(ExecError::Unsupported);
-    };
-    match (opcode, second.map(|operand| operand.load(b)).transpose()?) {
-        ("not", None) => Ok(first.not()),
-        ("and", Some(CValue::Bool(second))) => b.bool_and(&first, &second),
-        ("or", Some(CValue::Bool(second))) => b.bool_or(&first, &second),
-        ("xor", Some(CValue::Bool(second))) => b.bool_xor(&first, &second),
-        ("nand" | "nor", Some(CValue::Bool(second))) => {
+    match (
+        opcode,
+        first.load(b)?,
+        second.map(|operand| operand.load(b)).transpose()?,
+    ) {
+        ("not", CValue::Bool(first), None) => Ok(CValue::Bool(first.not())),
+        ("not", CValue::U64(first), None) => Ok(CValue::U64(first.bitwise_not())),
+        ("and" | "or" | "xor", first, Some(second)) => {
+            let gate = match opcode {
+                "and" => Builder::bool_and,
+                "or" => Builder::bool_or,
+                _ => Builder::bool_xor,
+            };
+            match (first, second) {
+                (CValue::Bool(first), CValue::Bool(second)) => {
+                    gate(b, &first, &second).map(CValue::Bool)
+                }
+                (CValue::U64(first), CValue::U64(second)) => {
+                    first.bitwise(b, &second, gate).map(CValue::U64)
+                }
+                _ => Err(ExecError::Unsupported),
+            }
+        }
+        ("nand" | "nor", CValue::Bool(first), Some(CValue::Bool(second))) => {
             let [first, second] = if first.is_constant() || second.is_constant() {
                 [first.not(), second.not()]
             } else {
@@ -307,9 +325,9 @@ fn execute_boolean_operation(
                 [&first, &second].map(|bit| b.bool_from_field_var(&one.sub(&bit.to_field())))
             };
             if opcode == "nand" {
-                b.bool_or(&first, &second)
+                b.bool_or(&first, &second).map(CValue::Bool)
             } else {
-                b.bool_and(&first, &second)
+                b.bool_and(&first, &second).map(CValue::Bool)
             }
         }
         _ => Err(ExecError::Unsupported),
@@ -477,7 +495,7 @@ pub fn execute_function_body(
             }
             "not" | "and" | "or" | "xor" | "nand" | "nor" => {
                 check_destination(instr, next)?;
-                CValue::Bool(execute_boolean_operation(b, regs, instr, caller, signer)?)
+                execute_bitwise_operation(b, regs, instr, caller, signer)?
             }
             "cast" => {
                 check_destination(instr, next)?;

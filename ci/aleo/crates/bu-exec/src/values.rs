@@ -704,6 +704,26 @@ impl CU64 {
         Ok(Self { bits_le })
     }
 
+    pub(crate) fn bitwise_not(&self) -> Self {
+        Self {
+            bits_le: self.bits_le.iter().map(CBool::not).collect(),
+        }
+    }
+
+    pub(crate) fn bitwise(
+        &self,
+        b: &mut Builder,
+        other: &Self,
+        gate: impl Fn(&mut Builder, &CBool, &CBool) -> Result<CBool, ExecError>,
+    ) -> Result<Self, ExecError> {
+        let bits_le = self
+            .bits_le
+            .iter()
+            .zip(&other.bits_le)
+            .map(|(first, second)| gate(b, first, second))
+            .collect::<Result<_, _>>()?;
+        Ok(Self { bits_le })
+    }
 
     pub fn is_constant(&self) -> bool {
         self.bits_le.iter().all(|bit| bit.is_constant())
