@@ -20,6 +20,13 @@ mod join_fixture {
     #[allow(dead_code)]
     pub(super) mod reference;
 }
+#[path = "../../private-fee-proof/src"]
+mod private_fee_fixture {
+    #[allow(dead_code)]
+    pub(super) mod official;
+    #[allow(dead_code)]
+    pub(super) mod reference;
+}
 #[path = "program_adapter.rs"]
 pub mod package;
 #[path = "../../private-public-proof/src/reference.rs"]
@@ -69,7 +76,12 @@ fn main() -> Result<()> {
     ensure!(
         matches!(
             case.as_str(),
-            "private-to-public" | "public-to-private" | "transfer-private" | "join" | "split"
+            "private-to-public"
+                | "public-to-private"
+                | "transfer-private"
+                | "join"
+                | "split"
+                | "public-to-private-with-private-fee"
         ),
         "unknown transaction case"
     );
@@ -95,6 +107,11 @@ fn main() -> Result<()> {
             println!(
                 "Mainnet sole-split bridge execution proof and fee-absent transaction verified"
             );
+            return Ok(());
+        }
+        "public-to-private-with-private-fee" => {
+            public_to_private_with_private_fee(&process)?;
+            println!("Mainnet private-fee bridge transaction, execution and fee verified");
             return Ok(());
         }
         _ => unreachable!(),
@@ -295,6 +312,51 @@ fn split(process: &Process<N>) -> Result<()> {
         anyhow::bail!("expected the sole-split bridge transaction with an absent fee");
     };
     official::verify_package(process, &fixture, &execution.to_bytes_le()?, &wire)?;
+    Ok(())
+}
+
+fn public_to_private_with_private_fee(process: &Process<N>) -> Result<()> {
+    use private_fee_fixture::{official, reference};
+
+    let fixture = reference::fixture(process)?;
+    let root = reference::trusted_global_state_root()?;
+    ensure!(root.ct_eq(&reference::field(&fixture.path.global_state_root())?) == 1);
+    let (main_nonce, fee_nonce) = reference::request_nonces()?;
+    let mut packet = common_inputs(
+        &fixture.recipient,
+        reference::AMOUNT,
+        reference::PRIORITY,
+        main_nonce,
+        fee_nonce,
+        root,
+    )?;
+    packet.push(1);
+    packet.extend_from_slice(&fixture.owner.to_bytes_le()?);
+    packet.extend_from_slice(&fixture.record.nonce().to_bytes_le()?);
+    packet.extend_from_slice(&reference::FEE_BALANCE.to_le_bytes());
+    packet.extend_from_slice(&fixture.path.to_bytes_le()?);
+    ensure!(packet.len() == 2698);
+
+    let keys = official::verifiers(process, &fixture)?;
+    let verifiers = [keys.transfer_bytes, keys.fee_bytes, keys.inclusion_bytes];
+    let wire = run_bridge(
+        Operation::PublicToPrivateWithPrivateFee,
+        packet,
+        &verifiers,
+        official::G1_CAPACITY,
+    )?;
+    ensure!(wire.len() == 3763);
+    let transaction: Transaction<N> = canonical(&wire)?;
+    let Transaction::Execute(_, _, execution, Some(fee)) = transaction else {
+        anyhow::bail!("expected a bridge Execute transaction with its private fee");
+    };
+    official::verify_package(
+        process,
+        &fixture,
+        &execution.to_bytes_le()?,
+        &fee.to_bytes_le()?,
+        &wire,
+    )?;
     Ok(())
 }
 

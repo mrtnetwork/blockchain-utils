@@ -77,3 +77,19 @@ jobs:
           set -o pipefail
           cargo +stable run --release --locked -- split | tee split-bridge.log
           grep -Fx 'Mainnet sole-split bridge execution proof and fee-absent transaction verified' split-bridge.log
+
+  private-fee-bridge:
+    if: ${{ contains(github.event.head_commit.message, '[test-private-fee-bridge]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify the canonical public-to-private bridge transaction with its private fee
+        working-directory: ci/aleo/conversion-bridge-proof
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo +stable run --release --locked -- public-to-private-with-private-fee | tee private-fee-bridge.log
+          grep -Fx 'Mainnet private-fee bridge transaction, execution and fee verified' private-fee-bridge.log

@@ -54,3 +54,15 @@ pub fn prepare_join(inputs: &JoinPackageInputs<'_>) -> Result<PreparedJoinPackag
 pub use baseline_exec::package::{
     prepare_split, prove_split, MainnetSplitProofKeys, SplitPackageInputs,
 };
+
+pub use baseline_exec::package::{
+    prove_public_to_private_with_private_fee, MainnetPublicToPrivateWithPrivateFeeProofKeys,
+    PreparedPublicToPrivateWithPrivateFeePackage, PublicToPrivateWithPrivateFeeInputs,
+};
+
+pub fn prepare_public_to_private_with_private_fee(
+    inputs: &PublicToPrivateWithPrivateFeeInputs<'_>,
+) -> Result<PreparedPublicToPrivateWithPrivateFeePackage, ExecError> {
+    let program = CREDITS_PROGRAM.get().ok_or(ExecError::InvalidScope)?;
+    baseline_exec::package::prepare_public_to_private_with_private_fee(inputs, program)
+}

@@ -12,7 +12,7 @@ use snarkvm_synthesizer_process::{execution_cost, InclusionVersion, Process};
 use snarkvm_synthesizer_snark::{proof_size, Proof, VerifyingKey};
 use snarkvm_utilities::{FromBytes, ToBytes};
 
-use crate::reference::{Fixture, BASE_FEE, CONSENSUS, FINALIZE_FEE, N, PRIORITY, STORAGE_FEE};
+use super::reference::{Fixture, BASE_FEE, CONSENSUS, FINALIZE_FEE, N, PRIORITY, STORAGE_FEE};
 
 pub const G1_CAPACITY: usize = 524_290;
 const SHIFT_BOUNDS: [usize; 5] = [32_766, 65_534, 131_070, 262_142, 524_286];
