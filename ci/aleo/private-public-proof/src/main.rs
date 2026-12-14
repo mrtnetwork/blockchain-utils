@@ -48,25 +48,26 @@ fn main() -> Result<()> {
     let transfer: VerifyingKey<N> = canonical(&transfer_bytes)?;
     let inclusion: VerifyingKey<N> = canonical(&inclusion_bytes)?;
     let fee: VerifyingKey<N> = canonical(&fee_bytes)?;
-    ensure!(
-        transfer
-            == process.get_verifying_key(
-                *fixture.main_request.program_id(),
-                *fixture.main_request.function_name(),
-            )?,
-        "transfer verifier differs from the reference process key"
-    );
+    check_process_verifier(
+        "transfer",
+        &transfer,
+        &process.get_verifying_key(
+            *fixture.main_request.program_id(),
+            *fixture.main_request.function_name(),
+        )?,
+    )?;
     ensure!(
         &*inclusion == N::inclusion_verifying_key().as_ref(),
         "inclusion verifier differs from the reference network key"
     );
-    ensure!(
-        fee == process.get_verifying_key(
+    check_process_verifier(
+        "fee",
+        &fee,
+        &process.get_verifying_key(
             *fixture.fee_request.program_id(),
             *fixture.fee_request.function_name(),
         )?,
-        "fee verifier differs from the reference process key"
-    );
+    )?;
     ensure!(
         inclusion.id < transfer.id && fee.id != inclusion.id && fee.id != transfer.id,
         "reference package verifier circuit order differs"
@@ -129,6 +130,25 @@ fn main() -> Result<()> {
     ensure!(decoded.id() == transaction.id());
     ensure!(proved.transaction_id().ct_eq(&field(&transaction.id())?) == 1);
     println!("Mainnet package execution and fee proofs verified");
+    Ok(())
+}
+
+fn check_process_verifier(
+    role: &str,
+    artifact: &VerifyingKey<N>,
+    process_key: &VerifyingKey<N>,
+) -> Result<()> {
+    // For built-in credits functions, Process::load counts public and private
+    // variables without constants when it wraps the published Varuna key.
+    ensure!(
+        process_key.num_variables()
+            == process_key.circuit_info.num_public_and_private_variables as u64,
+        "{role} process verifier variable count differs from its circuit"
+    );
+    ensure!(
+        &**artifact == &**process_key,
+        "{role} Varuna verifier differs from the reference process key"
+    );
     Ok(())
 }
 
