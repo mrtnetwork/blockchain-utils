@@ -21,3 +21,6 @@ pub use prove_bls::{
 
 #[cfg(feature = "groth16-prover")]
 pub use prove_bls::{a_density, b_density};
+
+#[cfg(feature = "groth16-prover")]
+pub use prove_bls::draw_bls_prover_randomness;

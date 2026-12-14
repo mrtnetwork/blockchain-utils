@@ -8,3 +8,4 @@ license = "MIT"
 default = ["std"]
 alloc = []
 std = ["alloc"]
+blake2s = []

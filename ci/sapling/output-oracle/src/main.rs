@@ -5,10 +5,9 @@ use bls12_381::{Bls12, Scalar as ReferenceScalar};
 use bu_core::{encoding::hex::decode, rng::ChaCha20Rng};
 use bu_curves::curve::bls::Scalar as ProductScalar;
 use bu_groth16::groth16::{Groth16Error, VerifyingKey as ProductVerifyingKey, ZcashProofBytes};
-use bu_zcash::sapling::{
-    load_parameters, prove_output_under_ceremony_params_with_randomness, verify_output,
-    OutputPublicInputs, OutputWitness,
-};
+#[cfg(not(feature = "native-prove"))]
+use bu_zcash::sapling::prove_output_under_ceremony_params_with_randomness;
+use bu_zcash::sapling::{load_parameters, verify_output, OutputPublicInputs, OutputWitness};
 use group::{ff::Field, GroupEncoding};
 use sapling_crypto::{
     circuit::{Output, ValueCommitmentOpening},
@@ -23,6 +22,7 @@ mod wasm_verify;
 const PARAMETER_BYTES: usize = 3_592_860;
 const PARAMETER_BLAKE2B_512: &str = "657e3d38dbb5cb5e7dd2970e8b03d69b4787dd907285b5a7f0790dcc8072f60bf593b32cc2d1c030e00ff5ae64bf84c5c3beb84ddc841d48264b4a171744d028";
 const PROOF_BYTES: usize = 192;
+const PRODUCT_FIXTURE_SEED: [u8; 32] = [0x91; 32];
 
 const DIVERSIFIER: &str = "d8621b981cf300e9d4cc89";
 const G_D: &str = "3f75693af108609069d610a8445cc1bf0114817441ee9c7eb185a09aa84cb9c6";
@@ -209,7 +209,7 @@ fn main() -> Result<()> {
 
     let (official_witness, native_witness) = fixture()?;
     let official_blinders = fixture_blinders(&[0x37; 32]);
-    let product_blinders = fixture_blinders(&[0x91; 32]);
+    let product_blinders = fixture_blinders(&PRODUCT_FIXTURE_SEED);
     ensure!(
         official_blinders[0] != official_blinders[1]
             && product_blinders[0] != product_blinders[1]
@@ -219,6 +219,7 @@ fn main() -> Result<()> {
         "fixture uses repeated proof blinders"
     );
     let [r_official, s_official] = official_blinders;
+    #[cfg(not(feature = "native-prove"))]
     let [r_product, s_product] = product_blinders.map(|scalar| {
         ProductScalar::from_bytes_le(&scalar.to_bytes()).expect("canonical fixture blinder")
     });
@@ -231,28 +232,43 @@ fn main() -> Result<()> {
         .try_into()
         .map_err(|_| anyhow!("official proof length"))?;
 
-    let (native_proof, native_public) = prove_output_under_ceremony_params_with_randomness(
-        native_params,
-        &native_witness,
-        &r_product,
-        &s_product,
-    )
-    .map_err(|error| anyhow!("product Sapling Output proof creation: {error:?}"))?;
-    let native_wire: [u8; PROOF_BYTES] = ZcashProofBytes::encode(&native_proof)
-        .map_err(|error| anyhow!("product encode: {error:?}"))?;
+    #[cfg(not(feature = "native-prove"))]
+    let (native_wire, native_public) = {
+        let (native_proof, native_public) = prove_output_under_ceremony_params_with_randomness(
+            native_params,
+            &native_witness,
+            &r_product,
+            &s_product,
+        )
+        .map_err(|error| anyhow!("product Sapling Output proof creation: {error:?}"))?;
+        let wire: [u8; PROOF_BYTES] = ZcashProofBytes::encode(&native_proof)
+            .map_err(|error| anyhow!("product encode: {error:?}"))?;
+        (wire, native_public)
+    };
+    #[cfg(feature = "native-prove")]
+    let (native_wire, native_public_le) = {
+        drop(native_params);
+        sapling_native_verify::prove_output(&parameters, &native_witness, &PRODUCT_FIXTURE_SEED)?
+    };
     ensure!(
         official_wire != native_wire,
         "fixture proofs must be distinct"
     );
 
     let public_le = PUBLIC_INPUTS.map(decoded::<32>);
-    let native_public_le = native_public.iter().map(|scalar| {
-        let mut bytes = [0; 32];
-        scalar.to_bytes_le(&mut bytes);
-        bytes
-    });
+    #[cfg(not(feature = "native-prove"))]
+    let matched_public = native_public
+        .iter()
+        .map(|scalar| {
+            let mut bytes = [0; 32];
+            scalar.to_bytes_le(&mut bytes);
+            bytes
+        })
+        .eq(public_le);
+    #[cfg(feature = "native-prove")]
+    let matched_public = native_public_le == public_le;
     ensure!(
-        native_public_le.eq(public_le),
+        matched_public,
         "product public inputs differ from the five ordered synthesis fixture fields"
     );
     println!("Matched 5 canonical Sapling Output public inputs");
@@ -277,5 +293,7 @@ fn main() -> Result<()> {
     sapling_native_verify::verify_output(&parameters, &official_wire, &native_wire, &public_le)?;
     #[cfg(feature = "wasm-verify")]
     wasm_verify::verify(&parameters, &official_wire, &native_wire, &public_le)?;
+    #[cfg(feature = "native-prove")]
+    println!("Created a 192-byte Sapling Output proof through native C ABI and cross-verified it with 160 public input bytes");
     Ok(())
 }

@@ -240,3 +240,6 @@ pub unsafe extern "C" fn bu_sapling_has_output_params(
     *out_live = u32::from(!(*handle).is_spend);
     BU_SAPLING_OK
 }
+
+#[cfg(feature = "output-prove")]
+pub(crate) mod prove;

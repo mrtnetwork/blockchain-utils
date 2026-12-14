@@ -34,3 +34,15 @@ pub use verify_api::{
     parse_input_scalars, verify_output_with_params, verify_spend_with_params, GROTH_PROOF_SIZE,
     KIND_OUTPUT, KIND_SPEND, MAX_OUTPUT_VERIFY_INPUTS, MAX_SPEND_VERIFY_INPUTS,
 };
+
+#[cfg(feature = "native-prove-abi")]
+mod prove_api;
+#[cfg(feature = "native-prove-abi")]
+pub use prove_api::{
+    build_output_witness, build_spend_witness, prove_output_with_params, prove_spend_with_params,
+    SaplingOutputBytes, SaplingSpendBytes, MAX_AUTH_PATH, OUTPUT_WITNESS_PACKED_LEN,
+    SPEND_WITNESS_PACKED_LEN,
+};
+
+#[cfg(feature = "native-prove-abi")]
+mod prove_keys;

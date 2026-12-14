@@ -349,3 +349,10 @@ pub fn verify_spend(
         public,
     )
 }
+
+#[cfg(feature = "output-prove")]
+mod output;
+#[cfg(feature = "output-prove")]
+mod rng;
+#[cfg(feature = "output-prove")]
+pub use output::prove_output;
