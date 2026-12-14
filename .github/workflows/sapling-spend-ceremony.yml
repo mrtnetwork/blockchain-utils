@@ -1,0 +1,52 @@
+name: Sapling Spend ceremony interoperability
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  sapling-spend-ceremony:
+    if: ${{ contains(github.event.head_commit.message, '[test-sapling-spend-ceremony]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prove and cross-verify Sapling Spend
+        working-directory: ci/sapling/spend-ceremony-oracle
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_dir="$(mktemp -d "$RUNNER_TEMP/sapling-spend.XXXXXXXX")"
+          parameter_file="$run_dir/sapling-spend.params"
+          stdout="$run_dir/stdout"
+          trap 'rm -f -- "$parameter_file" "$stdout"; rmdir -- "$run_dir"' EXIT
+          status="$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
+            --connect-timeout 15 --max-time 180 --retry 2 --retry-max-time 240 \
+            --max-filesize 47958396 --write-out '%{http_code}' --output "$parameter_file" \
+            'https://download.z.cash/downloads/sapling-spend.params.part.1')"
+          if [[ "$status" != 200 ]]; then
+            echo 'Sapling Spend parameter download did not return HTTP 200' >&2
+            exit 1
+          fi
+          cargo +stable run --locked --release -- "$parameter_file" > "$stdout"
+          cat "$stdout"
+          if ! cmp -s "$stdout" - <<'EXPECTED'
+          Authenticated Sapling Spend ceremony parameters
+          Matched Sapling Spend query tables IC=8 H=131071 L=98638 A=85390 B1=61300 B2=61300
+          Matched 7 canonical Sapling Spend public inputs
+          Verified 192-byte official Sapling Spend proof with official verifier
+          Verified 192-byte official Sapling Spend proof with product verifier
+          Verified 192-byte product Sapling Spend proof with official verifier
+          Verified 192-byte product Sapling Spend proof with product verifier
+          Rejected altered Sapling Spend anchor with both verifiers for both proofs
+          Verified Sapling Spend ceremony interoperability
+          EXPECTED
+          then
+            echo 'Expected the nine Sapling Spend ceremony verification markers' >&2
+            exit 1
+          fi

@@ -25,3 +25,5 @@ mod uint32;
 
 pub use circuit_spend::synthesize_spend_depth;
 pub use spend::SpendWitness;
+
+pub use prover::{prove_spend_under_ceremony_params_with_randomness, verify_with_scalars};
