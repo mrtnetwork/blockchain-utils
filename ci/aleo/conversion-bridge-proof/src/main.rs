@@ -18,6 +18,9 @@ pub mod package;
 #[path = "../../private-public-proof/src/reference.rs"]
 #[allow(dead_code)]
 mod private_public;
+#[path = "../../transfer-private-proof/src/reference.rs"]
+#[allow(dead_code)]
+mod private_transfer;
 #[path = "../../public-private-proof/src/reference.rs"]
 #[allow(dead_code)]
 mod public_private;
@@ -36,7 +39,7 @@ use snarkvm_console_account::Address;
 use snarkvm_console_network::{ConsensusVersion, MainnetV0 as N};
 use snarkvm_ledger_block::{Execution, Fee, Transaction};
 use snarkvm_parameters::mainnet::{
-    FeePublicVerifier, InclusionVerifier, TransferPrivateToPublicVerifier,
+    FeePublicVerifier, InclusionVerifier, TransferPrivateToPublicVerifier, TransferPrivateVerifier,
     TransferPublicToPrivateVerifier,
 };
 use snarkvm_synthesizer_process::{execution_cost, InclusionVersion, Process};
@@ -46,11 +49,14 @@ use snarkvm_utilities::{FromBytes, ToBytes};
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let case = args.next().context("expected one conversion case")?;
-    ensure!(args.next().is_none(), "expected one conversion case");
+    let case = args.next().context("expected one transaction case")?;
+    ensure!(args.next().is_none(), "expected one transaction case");
     ensure!(
-        matches!(case.as_str(), "private-to-public" | "public-to-private"),
-        "unknown conversion case"
+        matches!(
+            case.as_str(),
+            "private-to-public" | "public-to-private" | "transfer-private"
+        ),
+        "unknown transaction case"
     );
     let program = baseline_exec::program::parse_program(&Program::<N>::credits()?.to_string())
         .map_err(|err| anyhow!("parse pinned credits program: {err:?}"))?;
@@ -59,6 +65,11 @@ fn main() -> Result<()> {
     match case.as_str() {
         "private-to-public" => private_to_public(&process)?,
         "public-to-private" => public_to_private(&process)?,
+        "transfer-private" => {
+            transfer_private(&process)?;
+            println!("Mainnet transfer-private bridge transaction, execution and fee verified");
+            return Ok(());
+        }
         _ => unreachable!(),
     }
     println!("Mainnet conversion bridge {case} transaction, execution and fee verified");
@@ -133,6 +144,46 @@ fn public_to_private(process: &Process<N>) -> Result<()> {
         ),
         priority: public_private::PRIORITY,
         consensus: public_private::CONSENSUS,
+    };
+    verify_transaction(process, &wire, &fixture.execution, &fixture.fee, expected)
+}
+
+fn transfer_private(process: &Process<N>) -> Result<()> {
+    let fixture = private_transfer::fixture(process)?;
+    let root = private_transfer::trusted_global_state_root()?;
+    ensure!(root.ct_eq(&private_transfer::field(&fixture.path.global_state_root())?) == 1);
+    let (main_nonce, fee_nonce) = private_transfer::request_nonces()?;
+    let mut packet = common_inputs(
+        &fixture.recipient,
+        private_transfer::AMOUNT,
+        private_transfer::PRIORITY,
+        main_nonce,
+        fee_nonce,
+        root,
+    )?;
+    packet.push(1); // V1 spent record.
+    packet.extend_from_slice(&fixture.payer.to_bytes_le()?);
+    packet.extend_from_slice(&fixture.consumed.nonce().to_bytes_le()?);
+    packet.extend_from_slice(&private_transfer::BALANCE.to_le_bytes());
+    packet.extend_from_slice(&fixture.path.to_bytes_le()?);
+    ensure!(packet.len() == 2698);
+
+    let verifiers = [
+        TransferPrivateVerifier::load_bytes()?,
+        InclusionVerifier::load_bytes()?,
+        FeePublicVerifier::load_bytes()?,
+    ];
+    let wire = run_bridge(Operation::TransferPrivate, packet, &verifiers, 524_290)?;
+    let expected = Expected {
+        transaction_id_le: "1961fcda5f76fff982f50d85cb5e448ce36c8cf7704a92212653dde710fc3b06",
+        batches: &[1, 1],
+        fee: (
+            private_transfer::BASE_FEE,
+            private_transfer::STORAGE_FEE,
+            private_transfer::FINALIZE_FEE,
+        ),
+        priority: private_transfer::PRIORITY,
+        consensus: private_transfer::CONSENSUS,
     };
     verify_transaction(process, &wire, &fixture.execution, &fixture.fee, expected)
 }

@@ -6,9 +6,11 @@ use baseline_exec::builder::ExecError;
 use baseline_exec::program::Program;
 
 pub use baseline_exec::package::{
-    prove_private_to_public, prove_public_to_private, MainnetPrivateToPublicProofKeys,
-    MainnetPublicToPrivateProofKeys, PreparedPrivateToPublicPackage,
-    PreparedPublicToPrivatePackage, PrivateToPublicPackageInputs, PublicToPrivatePackageInputs,
+    prove_private_to_public, prove_public_to_private, prove_transfer_private,
+    MainnetPrivateToPublicProofKeys, MainnetPublicToPrivateProofKeys,
+    MainnetTransferPrivateProofKeys, PreparedPrivateToPublicPackage,
+    PreparedPublicToPrivatePackage, PreparedTransferPrivatePackage, PrivateToPublicPackageInputs,
+    PublicToPrivatePackageInputs, TransferPrivatePackageInputs,
 };
 
 static CREDITS_PROGRAM: OnceLock<Program> = OnceLock::new();
@@ -31,4 +33,11 @@ pub fn prepare_public_to_private(
 ) -> Result<PreparedPublicToPrivatePackage, ExecError> {
     let program = CREDITS_PROGRAM.get().ok_or(ExecError::InvalidScope)?;
     baseline_exec::package::prepare_public_to_private(inputs, program)
+}
+
+pub fn prepare_transfer_private(
+    inputs: &TransferPrivatePackageInputs<'_>,
+) -> Result<PreparedTransferPrivatePackage, ExecError> {
+    let program = CREDITS_PROGRAM.get().ok_or(ExecError::InvalidScope)?;
+    baseline_exec::package::prepare_transfer_private(inputs, program)
 }

@@ -1,12 +1,13 @@
 //! V1 inputs for canonical Mainnet credits transactions with a public fee.
 //!
-//! Both operations read `1u8 || account_seed || recipient || amount || priority_fee
+//! All operations read `1u8 || account_seed || recipient || amount || priority_fee
 //! || main_nonce || fee_nonce || trusted_global_root`. Fields and compressed
 //! x-coordinates use 32-byte LE. Amount and priority fee use u64 LE.
-//! Private-to-public continues with `record_version_u8 || owner || record_nonce
-//! || record_balance_u64_le || state_path`. Use `StatePathValue::to_bytes_le`.
+//! Private-to-public and transfer_private continue with `record_version_u8 ||
+//! owner || record_nonce || record_balance_u64_le || state_path`. Use
+//! `StatePathValue::to_bytes_le`.
 //! The verifier pack concatenates the exact versioned Mainnet transfer artifact,
-//! the V1 inclusion artifact for private-to-public, and the public fee artifact.
+//! the V1 inclusion artifact for record spends, and the public fee artifact.
 //! The separate, required entropy carries 32 cryptographically random bytes.
 
 use alloc::vec::Vec;
@@ -15,9 +16,11 @@ use bu_curves::curve::{bls12_377::Fr, edwards_bls12::EdwardsBls12Point, CurvePoi
 use bu_exec::builder::ExecError;
 use bu_exec::credits_record::{CreditsPlaintextRecord, CreditsRecordVersion};
 use bu_exec::package::{
-    prepare_private_to_public, prepare_public_to_private, prove_private_to_public,
-    prove_public_to_private, MainnetPrivateToPublicProofKeys, MainnetPublicToPrivateProofKeys,
-    PrivateToPublicPackageInputs, PublicToPrivatePackageInputs,
+    prepare_private_to_public, prepare_public_to_private, prepare_transfer_private,
+    prove_private_to_public, prove_public_to_private, prove_transfer_private,
+    MainnetPrivateToPublicProofKeys, MainnetPublicToPrivateProofKeys,
+    MainnetTransferPrivateProofKeys, PrivateToPublicPackageInputs, PublicToPrivatePackageInputs,
+    TransferPrivatePackageInputs,
 };
 use bu_exec::state_path::{StatePathValue, STATE_PATH_WIRE_BYTES};
 use bu_varuna::aleo::api::{AleoParams, AleoVersion};
@@ -35,6 +38,7 @@ const RECORD_INPUT_BYTES: usize = 1 + 2 * FIELD_BYTES + U64_BYTES + STATE_PATH_W
 pub(super) enum Operation {
     PrivateToPublic,
     PublicToPrivate,
+    TransferPrivate,
 }
 
 impl Operation {
@@ -45,7 +49,9 @@ impl Operation {
         entropy: usize,
     ) -> Result<(), TransactionError> {
         let (input_size, verifier_count) = match self {
-            Self::PrivateToPublic => (COMMON_INPUT_BYTES + RECORD_INPUT_BYTES, 3),
+            Self::PrivateToPublic | Self::TransferPrivate => {
+                (COMMON_INPUT_BYTES + RECORD_INPUT_BYTES, 3)
+            }
             Self::PublicToPrivate => (COMMON_INPUT_BYTES, 2),
         };
         if inputs != input_size
@@ -102,6 +108,15 @@ impl<'a> Packet<'a> {
             nonce: self.point()?,
             microcredits: self.integer()?,
         })
+    }
+
+    fn record_spend(
+        &mut self,
+    ) -> Result<(CreditsPlaintextRecord, StatePathValue), TransactionError> {
+        let record = self.record()?;
+        let path = StatePathValue::from_bytes_le(self.read::<STATE_PATH_WIRE_BYTES>()?)
+            .map_err(|_| TransactionError::Parse)?;
+        Ok((record, path))
     }
 }
 
@@ -190,9 +205,7 @@ pub(super) fn prove_transaction(
             let keys =
                 MainnetPrivateToPublicProofKeys::from_verifier_bytes(transfer, inclusion, fee)
                     .map_err(|_| TransactionError::Parse)?;
-            let record = packet.record()?;
-            let state_path = StatePathValue::from_bytes_le(packet.read::<STATE_PATH_WIRE_BYTES>()?)
-                .map_err(|_| TransactionError::Parse)?;
+            let (record, state_path) = packet.record_spend()?;
             let package = prepare_private_to_public(&PrivateToPublicPackageInputs {
                 private_key: &private_key,
                 record: &record,
@@ -224,6 +237,28 @@ pub(super) fn prove_transaction(
             })
             .map_err(input_error)?;
             prove_public_to_private(package, params, &keys, entropy)
+                .and_then(|proved| proved.transaction_wire())
+                .map_err(|_| TransactionError::Prove)
+        }
+        Operation::TransferPrivate => {
+            let (inclusion, fee) = remaining_verifiers.split_at(VERIFIER_BYTES);
+            let keys =
+                MainnetTransferPrivateProofKeys::from_verifier_bytes(transfer, inclusion, fee)
+                    .map_err(|_| TransactionError::Parse)?;
+            let (record, state_path) = packet.record_spend()?;
+            let package = prepare_transfer_private(&TransferPrivatePackageInputs {
+                private_key: &private_key,
+                record: &record,
+                recipient,
+                amount,
+                priority_fee,
+                main_nonce,
+                fee_nonce,
+                state_path: &state_path,
+                expected_global_state_root,
+            })
+            .map_err(input_error)?;
+            prove_transfer_private(package, params, &keys, entropy)
                 .and_then(|proved| proved.transaction_wire())
                 .map_err(|_| TransactionError::Prove)
         }
