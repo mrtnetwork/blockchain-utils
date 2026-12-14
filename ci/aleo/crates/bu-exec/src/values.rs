@@ -468,8 +468,18 @@ impl CGroup {
         first: &Self,
         second: &Self,
     ) -> Result<Self, ExecError> {
-        let x = b.select(cond, &first.x, &second.x)?;
-        let y = b.select(cond, &first.y, &second.y)?;
+        Self::ternary_with(b, cond, first, second, Builder::select)
+    }
+
+    fn ternary_with(
+        b: &mut Builder,
+        cond: &CBool,
+        first: &Self,
+        second: &Self,
+        select: impl Fn(&mut Builder, &CBool, &CField, &CField) -> Result<CField, ExecError>,
+    ) -> Result<Self, ExecError> {
+        let x = select(b, cond, &first.x, &second.x)?;
+        let y = select(b, cond, &first.y, &second.y)?;
         Ok(Self { x, y })
     }
 
@@ -621,6 +631,25 @@ impl CAddress {
             group: CGroup::ternary(b, cond, &first.group, &second.group)?,
         })
     }
+
+    /// The address instruction selects coordinates with the field opcode's
+    /// public One representation.
+    pub(crate) fn ternary_for_instruction(
+        b: &mut Builder,
+        cond: &CBool,
+        first: &Self,
+        second: &Self,
+    ) -> Result<Self, ExecError> {
+        Ok(Self {
+            group: CGroup::ternary_with(
+                b,
+                cond,
+                &first.group,
+                &second.group,
+                Builder::select_for_ternary,
+            )?,
+        })
+    }
 }
 
 
@@ -654,6 +683,25 @@ impl CU64 {
     pub fn new_constant(b: &Builder, v: u64) -> Self {
         let bits_le = (0..64).map(|i| b.const_bool((v >> i) & 1 == 1)).collect();
         Self { bits_le }
+    }
+
+    /// Select the existing bits in little-endian order.
+    pub(crate) fn ternary(
+        b: &mut Builder,
+        cond: &CBool,
+        first: &Self,
+        second: &Self,
+    ) -> Result<Self, ExecError> {
+        if cond.is_constant() {
+            return Ok(if cond.value() { first } else { second }.clone());
+        }
+        let bits_le = first
+            .bits_le
+            .iter()
+            .zip(&second.bits_le)
+            .map(|(a, other)| b.bool_select(cond, a, other))
+            .collect::<Result<_, _>>()?;
+        Ok(Self { bits_le })
     }
 
 

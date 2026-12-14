@@ -606,12 +606,36 @@ impl Builder {
 
 
     pub fn select(&mut self, cond: &CBool, a: &CField, b: &CField) -> Result<CField, ExecError> {
+        self.select_inner(cond, a, b, false)
+    }
+
+    /// Field `ternary` preserves the public One term from Boolean negation.
+    pub(crate) fn select_for_ternary(
+        &mut self,
+        cond: &CBool,
+        a: &CField,
+        b: &CField,
+    ) -> Result<CField, ExecError> {
+        self.select_inner(cond, a, b, true)
+    }
+
+    fn select_inner(
+        &mut self,
+        cond: &CBool,
+        a: &CField,
+        b: &CField,
+        use_boolean_complement: bool,
+    ) -> Result<CField, ExecError> {
         if cond.is_constant() {
             return Ok(if cond.value() { a.clone() } else { b.clone() });
         }
         if a.is_constant() && b.is_constant() {
             let cond_field = cond.to_field();
-            let one_minus_cond = self.one().sub(&cond_field);
+            let one_minus_cond = if use_boolean_complement {
+                cond.not().to_field()
+            } else {
+                self.one().sub(&cond_field)
+            };
             let term_a = cond_field.scale(a.value());
             let term_b = one_minus_cond.scale(b.value());
             return Ok(term_a.add(&term_b));

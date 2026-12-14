@@ -1,10 +1,10 @@
 //! A minimal register interpreter for function bodies. It executes `async`,
 //! `assert.eq`/`assert.neq`, `is.eq`/`is.neq`, field `add`, `sub`, `mul`
-//! and `square`, and checked `add` and `sub` on `U64` values. For `async`, the
-//! operands are loaded as circuit values and a [`CFuture`] is built from the
-//! current program id, the instruction's function name, and the
-//! argument values, and the future is stored into the
-//! destination register (loading consumes no circuit operations,
+//! and `square`, checked `add` and `sub` on `U64`, and `ternary` with field,
+//! Boolean, `U64`, or address alternatives. For `async`, a [`CFuture`] is built
+//! from the current program id, the instruction's function name, and the loaded
+//! circuit argument values, then stored into the destination register
+//! (loading consumes no circuit operations,
 //! mirroring snarkVM's async execution, which is constraint
 //! free). The asserts compute the typed equality/inequality
 //! boolean and enforce it equal to 1.
@@ -215,6 +215,46 @@ fn execute_field_product(
     }
 }
 
+fn execute_ternary(
+    b: &mut Builder,
+    regs: &[Option<CValue>],
+    instr: &Instruction,
+    caller: &CAddress,
+    signer: &CAddress,
+) -> Result<CValue, ExecError> {
+    let [condition, first, second] = instr.operands.as_slice() else {
+        return Err(ExecError::Unsupported);
+    };
+    let condition = resolve_operand(regs, condition, caller, signer)?;
+    let first = resolve_operand(regs, first, caller, signer)?;
+    let second = resolve_operand(regs, second, caller, signer)?;
+    let ty = first.plaintext_type();
+    if condition.plaintext_type() != Some("boolean")
+        || !matches!(ty, Some("field" | "boolean" | "u64" | "address"))
+        || ty != second.plaintext_type()
+    {
+        return Err(ExecError::Unsupported);
+    }
+    let CValue::Bool(condition) = condition.load(b)? else {
+        return Err(ExecError::Unsupported);
+    };
+    match (first.load(b)?, second.load(b)?) {
+        (CValue::Field(first), CValue::Field(second)) => Ok(CValue::Field(
+            b.select_for_ternary(&condition, &first, &second)?,
+        )),
+        (CValue::Bool(first), CValue::Bool(second)) => {
+            Ok(CValue::Bool(b.bool_select(&condition, &first, &second)?))
+        }
+        (CValue::U64(first), CValue::U64(second)) => {
+            Ok(CValue::U64(CU64::ternary(b, &condition, &first, &second)?))
+        }
+        (CValue::Address(first), CValue::Address(second)) => Ok(CValue::Address(
+            CAddress::ternary_for_instruction(b, &condition, &first, &second)?,
+        )),
+        _ => Err(ExecError::Unsupported),
+    }
+}
+
 fn next_register(regs: &[Option<CValue>]) -> Result<usize, ExecError> {
     let next = regs.iter().position(Option::is_none).unwrap_or(regs.len());
     if regs[next..].iter().any(Option::is_some) {
@@ -346,6 +386,10 @@ pub fn execute_function_body(
             "mul" | "square" => {
                 check_destination(instr, next)?;
                 execute_field_product(b, regs, instr, caller, signer)?
+            }
+            "ternary" => {
+                check_destination(instr, next)?;
+                execute_ternary(b, regs, instr, caller, signer)?
             }
             _ => return Err(ExecError::Unsupported),
         };
