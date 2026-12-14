@@ -1,7 +1,8 @@
-//! Value-level finalize simulation for `get`, `get.or_use`, `set`, checked
-//! `add`/`sub` on `U64`, and `assert.eq`. The evaluator checks plaintext
-//! input and mapping types for the supported subset. A successful call commits
-//! its mapping writes and binds the store to the program ID.
+//! Value-level finalize simulation for `get`, `get.or_use`, `set`, `contains`,
+//! `remove`, checked `add`/`sub` on `U64`, and `assert.eq`. The evaluator
+//! checks plaintext input and mapping types for the supported subset. A
+//! successful call commits its mapping writes and binds the store to the
+//! program ID.
 
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
@@ -238,6 +239,8 @@ fn check_destination(instruction: &Instruction, next: usize) -> Result<(), ExecE
 ///
 /// Inputs must match the declared public types and contiguous registers. The
 /// block commits the store clone and its program binding only on success.
+/// `contains` reports key presence, and `remove` is a no-op for an absent key
+/// in a declared mapping.
 /// A missing `get` or a failed `assert.eq` returns
 /// [`ExecError::ConstraintUnsatisfied`]. Checked unsigned arithmetic returns
 /// [`ExecError::Overflow`] on overflow or underflow. Malformed addresses return
@@ -314,6 +317,24 @@ pub fn execute_finalize(
                 let value = load_operand(&regs, operand)?;
                 kind.check(&value)?;
                 work.map.insert(key, value);
+            }
+            "contains" => {
+                check_destination(instr, regs.len())?;
+                let [access] = instr.operands.as_slice() else {
+                    return Err(ExecError::Unsupported);
+                };
+                let (key, _) = mapping_entry(program, &regs, access)?;
+                regs.push(FValue::Bool(work.map.contains_key(&key)));
+            }
+            "remove" => {
+                let [access] = instr.operands.as_slice() else {
+                    return Err(ExecError::Unsupported);
+                };
+                if instr.dest.is_some() || instr.into_mapping.is_some() {
+                    return Err(ExecError::Unsupported);
+                }
+                let (key, _) = mapping_entry(program, &regs, access)?;
+                work.map.remove(&key);
             }
             "add" | "sub" => {
                 check_destination(instr, regs.len())?;

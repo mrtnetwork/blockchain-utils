@@ -568,11 +568,13 @@ impl Builder {
         if a.is_constant() && b.is_constant() {
             return Ok(self.const_bool(!fr_eq(&a.value(), &b.value())));
         }
-        let neq_value = !fr_eq(&a.value(), &b.value());
-        let neq_field = self.new_private(fr_bool(neq_value));
+        let equal_bit = u64::from(a.value().ct_eq(&b.value()));
+        let neq_field = self.new_private(Fr::from_u64(equal_bit ^ 1));
         let neq = self.bool_from_field_var(&neq_field);
         let delta = a.sub(b);
-        let inverse = delta.value().invert().unwrap_or_else(|_| Fr::one());
+        // The inverse is zero on equality, so adding the equality bit
+        // preserves the multiplier of one in that case.
+        let inverse = delta.value().invert_or_zero().add(&Fr::from_u64(equal_bit));
         let multiplier = if fold_constant_delta && delta.is_constant() {
             self.constant(inverse)
         } else {
