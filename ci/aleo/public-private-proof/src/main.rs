@@ -21,9 +21,10 @@ use snarkvm_ledger_block::{Execution, Fee, Transaction};
 use snarkvm_parameters::mainnet::{FeePublicVerifier, TransferPublicToPrivateVerifier};
 use snarkvm_synthesizer_process::{execution_cost, InclusionVersion, Process};
 use snarkvm_synthesizer_program::Program;
-use snarkvm_synthesizer_snark::{Proof, VerifyingKey};
+use snarkvm_synthesizer_snark::VerifyingKey;
 use snarkvm_utilities::{FromBytes, ToBytes};
 
+use public_transfer::official::{check_process_verifier, check_proof_frame};
 use reference::{
     field, Fixture, AMOUNT, BASE_FEE, CONSENSUS, FINALIZE_FEE, N, PRIORITY, STORAGE_FEE,
 };
@@ -126,36 +127,6 @@ fn public_to_private() -> Result<()> {
     Ok(())
 }
 
-fn check_process_verifier(
-    role: &str,
-    artifact: &VerifyingKey<N>,
-    process_key: &VerifyingKey<N>,
-    artifact_variables: u64,
-    expected_shape: [usize; 6],
-) -> Result<()> {
-    // Process::load wraps the published built-in Varuna key with the number of
-    // public and private variables, excluding constants.
-    let shape = process_key.circuit_info;
-    ensure!(artifact.num_variables() == artifact_variables);
-    ensure!(process_key.num_variables() == shape.num_public_and_private_variables as u64);
-    ensure!(
-        &**artifact == &**process_key && process_key.circuit_commitments.len() == 12,
-        "{role} Varuna verifier differs from the reference process key"
-    );
-    ensure!(
-        [
-            shape.num_public_inputs,
-            shape.num_public_and_private_variables,
-            shape.num_constraints,
-            shape.num_non_zero_a,
-            shape.num_non_zero_b,
-            shape.num_non_zero_c,
-        ] == expected_shape,
-        "{role} circuit shape differs from the pinned verifier"
-    );
-    Ok(())
-}
-
 fn prepare(fixture: &Fixture) -> Result<PreparedPublicToPrivatePackage> {
     let program = parse_program(&Program::<N>::credits()?.to_string())
         .map_err(|err| anyhow!("parse reference credits program: {err:?}"))?;
@@ -231,16 +202,4 @@ fn canonical<T: FromBytes + ToBytes>(bytes: &[u8]) -> Result<T> {
     ensure!(reader.position() == bytes.len() as u64);
     ensure!(value.to_bytes_le()? == bytes);
     Ok(value)
-}
-
-fn check_proof_frame(mut unproved: Vec<u8>, proof: Option<&Proof<N>>, wire: &[u8]) -> Result<()> {
-    let proof = proof.context("missing proof")?;
-    ensure!(proof.is_hiding() && proof.batch_sizes() == [1]);
-    let proof = proof.to_bytes_le()?;
-    ensure!(proof.first() == Some(&1), "unexpected proof version");
-    ensure!(unproved.pop() == Some(0), "expected absent proof tag");
-    unproved.push(1);
-    unproved.extend_from_slice(&proof);
-    ensure!(unproved == wire, "canonical proof-bearing bytes differ");
-    Ok(())
 }

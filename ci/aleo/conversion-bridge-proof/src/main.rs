@@ -45,6 +45,13 @@ mod split_fixture {
     #[allow(dead_code)]
     pub(super) mod reference;
 }
+#[path = "../../public-private-proof/src/public_transfer"]
+mod transfer_public_fixture {
+    #[allow(dead_code)]
+    pub(super) mod official;
+    #[allow(dead_code)]
+    pub(super) mod reference;
+}
 #[path = "../../inclusion-proof/src/support.rs"]
 #[allow(dead_code)]
 mod support;
@@ -55,7 +62,7 @@ use aleo_transactions::{prove_transaction, Operation};
 use anyhow::{anyhow, ensure, Context, Result};
 use bu_core::ct::ct_zeroize;
 use bu_curves::curve::bls12_377::Fr;
-use join_fixture::{official as join_official, reference};
+use join_fixture::{official as join_official, reference, reference::field};
 use snarkvm_algorithms::snark::varuna::VarunaVersion;
 use snarkvm_console_account::Address;
 use snarkvm_console_network::{ConsensusVersion, MainnetV0 as N};
@@ -82,6 +89,7 @@ fn main() -> Result<()> {
                 | "join"
                 | "split"
                 | "public-to-private-with-private-fee"
+                | "transfer-public"
         ),
         "unknown transaction case"
     );
@@ -112,6 +120,11 @@ fn main() -> Result<()> {
         "public-to-private-with-private-fee" => {
             public_to_private_with_private_fee(&process)?;
             println!("Mainnet private-fee bridge transaction, execution and fee verified");
+            return Ok(());
+        }
+        "transfer-public" => {
+            transfer_public(&process)?;
+            println!("Mainnet public transfer bridge transaction, execution and fee verified");
             return Ok(());
         }
         _ => unreachable!(),
@@ -349,6 +362,44 @@ fn public_to_private_with_private_fee(process: &Process<N>) -> Result<()> {
     let transaction: Transaction<N> = canonical(&wire)?;
     let Transaction::Execute(_, _, execution, Some(fee)) = transaction else {
         anyhow::bail!("expected a bridge Execute transaction with its private fee");
+    };
+    official::verify_package(
+        process,
+        &fixture,
+        &execution.to_bytes_le()?,
+        &fee.to_bytes_le()?,
+        &wire,
+    )?;
+    Ok(())
+}
+
+fn transfer_public(process: &Process<N>) -> Result<()> {
+    use transfer_public_fixture::{official, reference};
+
+    let fixture = reference::fixture(process)?;
+    let root = Fr::from_u64(reference::TRUSTED_STATE_ROOT);
+    ensure!(root.ct_eq(&field(&fixture.execution.global_state_root())?) == 1);
+    let (main_nonce, fee_nonce) = reference::request_nonces()?;
+    let packet = common_inputs(
+        &fixture.recipient,
+        reference::AMOUNT,
+        reference::PRIORITY,
+        main_nonce,
+        fee_nonce,
+        root,
+    )?;
+
+    let keys = official::verifiers(process, &fixture)?;
+    let artifacts = [keys.transfer_bytes, keys.fee_bytes];
+    let wire = run_bridge(
+        Operation::TransferPublic,
+        packet,
+        &artifacts,
+        official::G1_CAPACITY,
+    )?;
+    let transaction: Transaction<N> = canonical(&wire)?;
+    let Transaction::Execute(_, _, execution, Some(fee)) = transaction else {
+        anyhow::bail!("expected a public transfer bridge transaction with its public fee");
     };
     official::verify_package(
         process,

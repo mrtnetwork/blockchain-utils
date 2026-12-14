@@ -26,13 +26,14 @@ use bu_exec::credits_record::{CreditsPlaintextRecord, CreditsRecordVersion};
 use bu_exec::package::{
     prepare_join, prepare_private_to_public, prepare_public_to_private,
     prepare_public_to_private_with_private_fee, prepare_split, prepare_transfer_private,
-    prove_join, prove_private_to_public, prove_public_to_private,
+    prepare_transfer_public, prove_join, prove_private_to_public, prove_public_to_private,
     prove_public_to_private_with_private_fee, prove_split, prove_transfer_private,
-    JoinPackageInputs, MainnetJoinProofKeys, MainnetPrivateToPublicProofKeys,
-    MainnetPublicToPrivateProofKeys, MainnetPublicToPrivateWithPrivateFeeProofKeys,
-    MainnetSplitProofKeys, MainnetTransferPrivateProofKeys, PrivateToPublicPackageInputs,
+    prove_transfer_public, JoinPackageInputs, MainnetJoinProofKeys,
+    MainnetPrivateToPublicProofKeys, MainnetPublicToPrivateProofKeys,
+    MainnetPublicToPrivateWithPrivateFeeProofKeys, MainnetSplitProofKeys,
+    MainnetTransferPrivateProofKeys, MainnetTransferPublicProofKeys, PrivateToPublicPackageInputs,
     PublicToPrivatePackageInputs, PublicToPrivateWithPrivateFeeInputs, SplitPackageInputs,
-    TransferPrivatePackageInputs,
+    TransferPrivatePackageInputs, TransferPublicPackageInputs,
 };
 use bu_exec::state_path::{StatePathValue, STATE_PATH_WIRE_BYTES};
 use bu_varuna::aleo::api::{AleoParams, AleoVersion};
@@ -56,6 +57,7 @@ pub(super) enum Operation {
     Join,
     Split,
     PublicToPrivateWithPrivateFee,
+    TransferPublic,
 }
 
 impl Operation {
@@ -69,7 +71,7 @@ impl Operation {
             Self::PrivateToPublic | Self::TransferPrivate | Self::PublicToPrivateWithPrivateFee => {
                 (COMMON_INPUT_BYTES + RECORD_INPUT_BYTES, 3)
             }
-            Self::PublicToPrivate => (COMMON_INPUT_BYTES, 2),
+            Self::PublicToPrivate | Self::TransferPublic => (COMMON_INPUT_BYTES, 2),
             Self::Join => (JOIN_PREFIX_BYTES + 2 * RECORD_INPUT_BYTES, 3),
             Self::Split => (SPLIT_PREFIX_BYTES + RECORD_INPUT_BYTES, 2),
         };
@@ -416,6 +418,25 @@ pub(super) fn prove_transaction(
                 })
                 .map_err(input_error)?;
             prove_public_to_private_with_private_fee(package, params, &keys, entropy)
+                .and_then(|proved| proved.transaction_wire())
+                .map_err(|_| TransactionError::Prove)
+        }
+        Operation::TransferPublic => {
+            let common = CommonInputs::decode(&mut packet)?;
+            let keys =
+                MainnetTransferPublicProofKeys::from_verifier_bytes(main, remaining_verifiers)
+                    .map_err(|_| TransactionError::Parse)?;
+            let package = prepare_transfer_public(&TransferPublicPackageInputs {
+                private_key: &common.private_key,
+                recipient: common.recipient,
+                amount: common.amount,
+                priority_fee: common.priority_fee,
+                main_nonce: common.main_nonce,
+                fee_nonce: common.fee_nonce,
+                expected_global_state_root: common.expected_global_state_root,
+            })
+            .map_err(input_error)?;
+            prove_transfer_public(package, params, &keys, entropy)
                 .and_then(|proved| proved.transaction_wire())
                 .map_err(|_| TransactionError::Prove)
         }

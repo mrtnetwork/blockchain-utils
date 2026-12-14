@@ -66,3 +66,15 @@ pub fn prepare_public_to_private_with_private_fee(
     let program = CREDITS_PROGRAM.get().ok_or(ExecError::InvalidScope)?;
     baseline_exec::package::prepare_public_to_private_with_private_fee(inputs, program)
 }
+
+pub use baseline_exec::package::{
+    prove_transfer_public, MainnetTransferPublicProofKeys, PreparedTransferPublicPackage,
+    TransferPublicPackageInputs,
+};
+
+pub fn prepare_transfer_public(
+    inputs: &TransferPublicPackageInputs<'_>,
+) -> Result<PreparedTransferPublicPackage, ExecError> {
+    let program = CREDITS_PROGRAM.get().ok_or(ExecError::InvalidScope)?;
+    baseline_exec::package::prepare_transfer_public(inputs, program)
+}
