@@ -9,4 +9,5 @@ pub mod expression;
 pub mod key;
 pub mod lookup;
 pub mod permutation;
+pub mod proof;
 pub mod vanishing;

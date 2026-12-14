@@ -1,0 +1,45 @@
+name: Historical Orchard archive verification
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  orchard-historical-verify:
+    if: ${{ contains(github.event.head_commit.message, '[test-orchard-historical-verify]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify historical Orchard archives and proving policy
+        working-directory: ci/orchard/verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! output="$(cargo +stable test --locked --release --test historical -- --format pretty --show-output --test-threads=1)"; then
+            printf '%s\n' "$output"
+            exit 1
+          fi
+          printf '%s\n' "$output"
+
+          tests="$(printf '%s\n' "$output" | sed -n '/^test .* \.\.\. /p')"
+          expected_tests="$(printf '%s\n' \
+            'test historical_archived_proof_verifies_natively ... ok' \
+            'test test2_archived_proof_verifies_and_historical_proving_is_blocked ... ok')"
+          markers="$(printf '%s\n' "$output" |
+            sed -n -e '/^Verified historical Orchard /p' -e '/^Rejected historical Orchard /p')"
+          expected_markers="$(printf '%s\n' \
+            'Verified historical Orchard archive through the native verifier with row 9 zero' \
+            'Verified historical Orchard test2 through the raw v0 bridge with row 9 one' \
+            'Rejected historical Orchard proving before any RNG draw')"
+          summary="$(printf '%s\n' "$output" | sed -n '/^test result:/p')"
+          summary_pattern='^test result: ok\. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in [0-9]+(\.[0-9]+)?s$'
+          if [[ "$tests" != "$expected_tests" || "$markers" != "$expected_markers" || ! "$summary" =~ $summary_pattern ]]; then
+            echo 'Expected exactly two historical tests and all three distinct result markers' >&2
+            exit 1
+          fi

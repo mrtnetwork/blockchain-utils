@@ -1,4 +1,4 @@
-//! Version discriminants and canonical public inputs for Orchard verification.
+//! Orchard version decoding, canonical public inputs, and raw proof verification.
 
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use crate::orchard_halo2::error::OrchardError;
 use crate::orchard_halo2::field::PallasFp;
 use crate::orchard_halo2::orchard::circuit::OrchardProtocolVersion;
+use crate::orchard_halo2::orchard::prover::DefaultOrchardProver;
 
 /// Instance limbs per action (single column).
 pub const INSTANCE_LIMBS: usize = 10;
@@ -69,4 +70,40 @@ pub fn parse_instances(
         out.push(col);
     }
     Ok(out)
+}
+
+/// Build a prover (params + keys) for `version`. Expensive: cache per version.
+pub fn build_prover(version: OrchardProtocolVersion) -> Result<DefaultOrchardProver, OrchardError> {
+    use crate::orchard_halo2::crypto_context::DefaultCryptoContext;
+    DefaultOrchardProver::build(&DefaultCryptoContext, version, CIRCUIT_K)
+        .map_err(|_| OrchardError::Internal)
+}
+
+/// Verify a proof against per-action single-column instances.
+pub fn verify_proof(
+    prover: &DefaultOrchardProver,
+    proof: &[u8],
+    instances: &[Vec<PallasFp>],
+) -> Result<bool, OrchardError> {
+    use crate::orchard_halo2::proof::verifier::PlonkVerifier;
+    // A proof covers a whole batch of actions, and the transcript grows with
+    // the batch, so the proof length is not fixed: it is only bounded from
+    // below by the single-action size. The verifier checks that the proof is
+    // consumed exactly, which validates its real length.
+    if proof.len() < PROOF_LEN {
+        return Err(OrchardError::InvalidLength);
+    }
+    let v = PlonkVerifier::with_keys(
+        prover.prover.params.clone(),
+        prover.prover.proving_key.vk.clone(),
+    );
+    // Instance layout: one proof per action, and the Orchard circuit has a
+    // single instance column holding the 10 public values of that action
+    // (one per row). So each action becomes one proof with one column.
+    let inst3: Vec<Vec<Vec<PallasFp>>> = instances
+        .iter()
+        .map(|action| vec![action.clone()])
+        .collect();
+    v.verify_sync(proof, &inst3)
+        .map_err(|_| OrchardError::Internal)
 }
