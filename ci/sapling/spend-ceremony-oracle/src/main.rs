@@ -94,7 +94,9 @@ fn main() -> Result<()> {
         args.next().is_none(),
         "expected exactly one parameter file path"
     );
-    let (official_params, product_params) = parameters::load(Path::new(&path))?;
+    let loaded = parameters::load(Path::new(&path))?;
+    let official_params = loaded.official;
+    let product_params = loaded.product;
     let official_key = groth16::prepare_verifying_key(&official_params.vk);
     let product_key = product_params.verifying_key();
 
@@ -176,5 +178,12 @@ fn main() -> Result<()> {
     )?;
     println!("Rejected altered Sapling Spend anchor with both verifiers for both proofs");
     println!("Verified Sapling Spend ceremony interoperability");
+    #[cfg(feature = "native-verify")]
+    sapling_native_verify::verify_spend(
+        &loaded.bytes,
+        &official_wire,
+        &product_wire,
+        &public.map(|field| field.to_bytes()),
+    )?;
     Ok(())
 }

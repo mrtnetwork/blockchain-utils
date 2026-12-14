@@ -269,5 +269,7 @@ fn main() -> Result<()> {
     )?;
     println!("Rejected altered Sapling Output public input with both verifiers for both proofs");
     println!("Verified Sapling Output ceremony interoperability");
+    #[cfg(feature = "native-verify")]
+    sapling_native_verify::verify_output(&parameters, &official_wire, &native_wire, &public_le)?;
     Ok(())
 }

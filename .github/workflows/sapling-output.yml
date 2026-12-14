@@ -9,7 +9,11 @@ permissions:
 
 jobs:
   sapling-output:
-    if: ${{ contains(github.event.head_commit.message, '[test-sapling-output]') }}
+    if: >-
+      ${{ contains(github.event.head_commit.message, '[test-sapling-output]')
+          || contains(github.event.head_commit.message, '[test-sapling-native-verify]') }}
+    env:
+      SAPLING_VERIFY_MODE: ${{ contains(github.event.head_commit.message, '[test-sapling-native-verify]') && 'native' || 'ceremony' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -21,10 +25,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          case "$SAPLING_VERIFY_MODE" in
+            ceremony) features=() ;;
+            native) features=(--features native-verify) ;;
+            *) echo 'Invalid Sapling verification mode' >&2; exit 1 ;;
+          esac
           run_dir="$(mktemp -d "$RUNNER_TEMP/sapling-output.XXXXXXXX")"
           parameter_file="$run_dir/sapling-output.params"
           stdout="$run_dir/stdout"
-          trap 'rm -f -- "$parameter_file" "$stdout"; rmdir -- "$run_dir"' EXIT
+          expected="$run_dir/expected"
+          trap 'rm -f -- "$parameter_file" "$stdout" "$expected"; rmdir -- "$run_dir"' EXIT
           status="$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
             --connect-timeout 15 --max-time 120 --retry 2 --retry-max-time 150 \
             --max-filesize 3592860 --write-out '%{http_code}' --output "$parameter_file" \
@@ -33,9 +43,9 @@ jobs:
             echo 'Sapling Output parameter download did not return HTTP 200' >&2
             exit 1
           fi
-          cargo +stable run --locked --release -- "$parameter_file" > "$stdout"
+          cargo +stable run --locked --release "${features[@]}" -- "$parameter_file" > "$stdout"
           cat "$stdout"
-          if ! cmp -s "$stdout" - <<'EXPECTED'
+          cat > "$expected" <<'EXPECTED'
           Authenticated Sapling Output ceremony parameters
           Matched 5 canonical Sapling Output public inputs
           Verified 192-byte official Sapling Output proof with official verifier
@@ -45,7 +55,10 @@ jobs:
           Rejected altered Sapling Output public input with both verifiers for both proofs
           Verified Sapling Output ceremony interoperability
           EXPECTED
-          then
-            echo 'Expected the eight Sapling Output ceremony verification markers' >&2
+          if [[ "$SAPLING_VERIFY_MODE" == native ]]; then
+            printf '%s\n' 'Verified Sapling Output ceremony proof bytes through native C ABI' >> "$expected"
+          fi
+          if ! cmp -s "$stdout" "$expected"; then
+            echo "Unexpected Sapling Output verification markers in $SAPLING_VERIFY_MODE mode" >&2
             exit 1
           fi

@@ -20,3 +20,8 @@ bu-core = { path = "../crates/bu-core", default-features = false }
 bu-curves = { path = "../crates/bu-curves", default-features = false }
 bu-groth16 = { path = "../crates/bu-groth16", default-features = false }
 bu-zcash = { path = "../crates/bu-zcash", default-features = false, features = ["std", "zcash-sapling"] }
+
+sapling-native-verify = { path = "../native-verify", default-features = false, features = ["ffi", "zcash-sapling"], optional = true }
+
+[features]
+native-verify = ["dep:sapling-native-verify"]

@@ -74,7 +74,14 @@ fn check_decoded_counts(side: &str, counts: [usize; 6]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn load(path: &Path) -> Result<(groth16::Parameters<Bls12>, ZcashParameters)> {
+pub(crate) struct Loaded {
+    pub official: groth16::Parameters<Bls12>,
+    pub product: ZcashParameters,
+    #[cfg(feature = "native-verify")]
+    pub bytes: Vec<u8>,
+}
+
+pub(crate) fn load(path: &Path) -> Result<Loaded> {
     let bytes = read_authenticated(path)?;
     println!("Authenticated Sapling Spend ceremony parameters");
     let core_len = check_header(&bytes)?;
@@ -111,5 +118,10 @@ pub(crate) fn load(path: &Path) -> Result<(groth16::Parameters<Bls12>, ZcashPara
         ],
     )?;
     println!("Matched Sapling Spend query tables IC=8 H=131071 L=98638 A=85390 B1=61300 B2=61300");
-    Ok((official, product))
+    Ok(Loaded {
+        official,
+        product,
+        #[cfg(feature = "native-verify")]
+        bytes,
+    })
 }

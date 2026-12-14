@@ -1,0 +1,18 @@
+[package]
+name = "sapling-native-verify"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+anyhow = "=1.0.105"
+bu-curves = { path = "../crates/bu-curves", default-features = false }
+bu-groth16 = { path = "../crates/bu-groth16", default-features = false }
+bu-zcash = { path = "../crates/bu-zcash", default-features = false }
+
+[features]
+default = []
+ffi = ["bu-groth16/std", "bu-zcash/std"]
+groth16-prover = ["bu-curves/groth16-prover", "bu-groth16/groth16-prover", "bu-zcash/groth16-prover"]
+zcash-sapling = ["groth16-prover", "bu-zcash/zcash-sapling"]

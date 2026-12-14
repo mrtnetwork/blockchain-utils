@@ -27,3 +27,10 @@ pub use circuit_spend::synthesize_spend_depth;
 pub use spend::SpendWitness;
 
 pub use prover::{prove_spend_under_ceremony_params_with_randomness, verify_with_scalars};
+
+mod verify_api;
+
+pub use verify_api::{
+    parse_input_scalars, verify_output_with_params, verify_spend_with_params, GROTH_PROOF_SIZE,
+    KIND_OUTPUT, KIND_SPEND, MAX_OUTPUT_VERIFY_INPUTS, MAX_SPEND_VERIFY_INPUTS,
+};
