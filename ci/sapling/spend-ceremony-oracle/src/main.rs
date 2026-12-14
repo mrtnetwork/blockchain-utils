@@ -15,6 +15,10 @@ use group::ff::Field;
 mod fixture;
 mod parameters;
 
+#[cfg(feature = "published-loader")]
+#[path = "../../published_loader.rs"]
+mod published_loader;
+
 #[cfg(feature = "wasm-verify")]
 #[path = "../../wasm-verify/bridge.rs"]
 mod wasm_verify;
@@ -108,7 +112,10 @@ fn main() -> Result<()> {
     let official_params = loaded.official;
     let product_params = loaded.product;
     let official_key = groth16::prepare_verifying_key(&official_params.vk);
+    #[cfg(not(feature = "published-loader"))]
     let product_key = product_params.verifying_key();
+    #[cfg(feature = "published-loader")]
+    let product_key = loaded.lean_key;
 
     let Fixture {
         reference,
@@ -227,5 +234,7 @@ fn main() -> Result<()> {
     )?;
     #[cfg(feature = "native-prove")]
     println!("Created a 192-byte Sapling Spend proof through native C ABI and cross-verified it with 224 public input bytes");
+    #[cfg(feature = "published-loader")]
+    println!("Validated published Sapling Spend parameter tables and verified both proofs with the lean key");
     Ok(())
 }

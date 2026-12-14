@@ -13,12 +13,14 @@ jobs:
       ${{ contains(github.event.head_commit.message, '[test-sapling-spend-ceremony]')
           || contains(github.event.head_commit.message, '[test-sapling-native-verify]')
           || contains(github.event.head_commit.message, '[test-sapling-wasm-verify]')
-          || contains(github.event.head_commit.message, '[test-sapling-native-prove-spend]') }}
+          || contains(github.event.head_commit.message, '[test-sapling-native-prove-spend]')
+          || contains(github.event.head_commit.message, '[test-sapling-published-loader]') }}
     env:
       SAPLING_VERIFY_MODE: >-
-        ${{ contains(github.event.head_commit.message, '[test-sapling-native-prove-spend]') && 'native-prove'
-            || (contains(github.event.head_commit.message, '[test-sapling-wasm-verify]') && 'wasm'
-                || (contains(github.event.head_commit.message, '[test-sapling-native-verify]') && 'native' || 'ceremony')) }}
+        ${{ contains(github.event.head_commit.message, '[test-sapling-published-loader]') && 'published-loader'
+            || (contains(github.event.head_commit.message, '[test-sapling-native-prove-spend]') && 'native-prove'
+                || (contains(github.event.head_commit.message, '[test-sapling-wasm-verify]') && 'wasm'
+                    || (contains(github.event.head_commit.message, '[test-sapling-native-verify]') && 'native' || 'ceremony'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -35,6 +37,7 @@ jobs:
             native) features=(--features native-verify) ;;
             wasm) features=(--features wasm-verify) ;;
             native-prove) features=(--features native-prove) ;;
+            published-loader) features=(--features published-loader) ;;
             *) echo 'Invalid Sapling verification mode' >&2; exit 1 ;;
           esac
           run_dir="$(mktemp -d "$RUNNER_TEMP/sapling-spend.XXXXXXXX")"
@@ -73,6 +76,8 @@ jobs:
             printf '%s\n' 'Verified Sapling Spend ceremony proof bytes through WASM' >> "$expected"
           elif [[ "$SAPLING_VERIFY_MODE" == native-prove ]]; then
             printf '%s\n' 'Created a 192-byte Sapling Spend proof through native C ABI and cross-verified it with 224 public input bytes' >> "$expected"
+          elif [[ "$SAPLING_VERIFY_MODE" == published-loader ]]; then
+            printf '%s\n' 'Validated published Sapling Spend parameter tables and verified both proofs with the lean key' >> "$expected"
           fi
           if ! cmp -s "$stdout" "$expected"; then
             echo "Unexpected Sapling Spend verification markers in $SAPLING_VERIFY_MODE mode" >&2

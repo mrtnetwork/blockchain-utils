@@ -27,3 +27,4 @@ sapling-native-verify = { path = "../native-verify", default-features = false, f
 native-verify = ["dep:sapling-native-verify"]
 wasm-verify = []
 native-prove = ["dep:sapling-native-verify", "sapling-native-verify/spend-prove"]
+published-loader = ["bu-zcash/published-sapling-loader"]

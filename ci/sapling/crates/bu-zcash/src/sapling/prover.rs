@@ -1,6 +1,8 @@
 //! Sapling Output proving and verification with loaded ceremony parameters.
 
 use bu_curves::curve::bls::Scalar;
+#[cfg(feature = "published-sapling-loader")]
+use bu_groth16::groth16::BellmanVerifyingKey;
 use bu_groth16::groth16::{
     verify, Groth16Error, Groth16Result, VerifyingKey, ZcashParameters, ZcashProofBytes,
 };
@@ -8,6 +10,12 @@ use crate::sapling::spend::{pack_output_public_inputs, OutputPublicInputs, OUTPU
 
 pub fn load_parameters(bytes: &[u8], checked: bool) -> Groth16Result<ZcashParameters> {
     ZcashParameters::decode(bytes, checked)
+}
+
+#[cfg(feature = "published-sapling-loader")]
+pub fn load_verifying_key(bytes: &[u8], checked: bool) -> Groth16Result<VerifyingKey> {
+    let (bvk, _) = BellmanVerifyingKey::decode(bytes, checked)?;
+    Ok(bvk.to_verifying_key())
 }
 
 pub fn verify_output(

@@ -21,6 +21,9 @@ pub struct OutputPublicInputs {
 /// Number of Fr public inputs for Sapling Output.
 pub const OUTPUT_NUM_PUBLIC: usize = 5;
 
+#[cfg(feature = "published-sapling-loader")]
+pub const SPEND_NUM_PUBLIC: usize = 7;
+
 /// Private witness for Output — mirrors the reference implementation
 #[derive(Clone, Debug)]
 pub struct OutputWitness {

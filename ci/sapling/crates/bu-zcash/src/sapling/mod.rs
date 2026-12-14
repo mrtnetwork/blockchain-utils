@@ -11,10 +11,14 @@ mod lookup;
 mod num;
 mod pedersen_circuit;
 mod prover;
+#[cfg(feature = "published-sapling-loader")]
+mod published;
 mod spend;
 mod windows;
 
 pub use prover::{load_parameters, prove_output_under_ceremony_params_with_randomness, verify_output};
+#[cfg(feature = "published-sapling-loader")]
+pub use published::{load_published_parameters, load_published_verifying_key, SaplingParameterKind};
 pub use spend::{OutputPublicInputs, OutputWitness};
 
 mod blake2s_circuit;

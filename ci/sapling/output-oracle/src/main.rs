@@ -7,7 +7,11 @@ use bu_curves::curve::bls::Scalar as ProductScalar;
 use bu_groth16::groth16::{Groth16Error, VerifyingKey as ProductVerifyingKey, ZcashProofBytes};
 #[cfg(not(feature = "native-prove"))]
 use bu_zcash::sapling::prove_output_under_ceremony_params_with_randomness;
-use bu_zcash::sapling::{load_parameters, verify_output, OutputPublicInputs, OutputWitness};
+#[cfg(not(feature = "published-loader"))]
+use bu_zcash::sapling::load_parameters;
+#[cfg(feature = "published-loader")]
+use bu_zcash::sapling::{load_published_parameters, SaplingParameterKind};
+use bu_zcash::sapling::{verify_output, OutputPublicInputs, OutputWitness};
 use group::{ff::Field, GroupEncoding};
 use sapling_crypto::{
     circuit::{Output, ValueCommitmentOpening},
@@ -15,11 +19,16 @@ use sapling_crypto::{
     zip32::ExtendedSpendingKey,
 };
 
+#[cfg(feature = "published-loader")]
+#[path = "../../published_loader.rs"]
+mod published_loader;
+
 #[cfg(feature = "wasm-verify")]
 #[path = "../../wasm-verify/bridge.rs"]
 mod wasm_verify;
 
 const PARAMETER_BYTES: usize = 3_592_860;
+#[cfg(not(feature = "published-loader"))]
 const PARAMETER_BLAKE2B_512: &str = "657e3d38dbb5cb5e7dd2970e8b03d69b4787dd907285b5a7f0790dcc8072f60bf593b32cc2d1c030e00ff5ae64bf84c5c3beb84ddc841d48264b4a171744d028";
 const PROOF_BYTES: usize = 192;
 const PRODUCT_FIXTURE_SEED: [u8; 32] = [0x91; 32];
@@ -42,7 +51,7 @@ fn decoded<const N: usize>(fixture_hex: &str) -> [u8; N] {
         .expect("fixture width")
 }
 
-fn authenticated_parameters(path: &Path) -> Result<Vec<u8>> {
+fn read_parameters(path: &Path) -> Result<Vec<u8>> {
     let mut parameters = Vec::with_capacity(PARAMETER_BYTES);
     File::open(path)
         .context("open Sapling Output parameters")?
@@ -53,6 +62,7 @@ fn authenticated_parameters(path: &Path) -> Result<Vec<u8>> {
         parameters.len() == PARAMETER_BYTES,
         "Sapling Output parameter length mismatch"
     );
+    #[cfg(not(feature = "published-loader"))]
     ensure!(
         blake2b_simd::blake2b(&parameters).to_hex().as_str() == PARAMETER_BLAKE2B_512,
         "Sapling Output parameter digest mismatch"
@@ -195,17 +205,50 @@ fn main() -> Result<()> {
         .next()
         .context("supply the Sapling Output parameter file path")?;
     ensure!(args.next().is_none(), "expected one parameter file path");
-    let parameters = authenticated_parameters(Path::new(&path))?;
+    let parameters = read_parameters(Path::new(&path))?;
+    #[cfg(feature = "published-loader")]
+    let native_params = load_published_parameters(&parameters, SaplingParameterKind::Output)
+        .map_err(|error| anyhow!("published Sapling Output parameter decode: {error:?}"))?;
     println!("Authenticated Sapling Output ceremony parameters");
 
     // Both checked decoders see the same authenticated buffer, including the
     // trailing ceremony transcript covered by the published digest.
     let official_params = groth16::Parameters::<Bls12>::read(parameters.as_slice(), true)
         .context("official Sapling Output parameter decode")?;
+    #[cfg(not(feature = "published-loader"))]
     let native_params = load_parameters(&parameters, true)
         .map_err(|error| anyhow!("product Sapling Output parameter decode: {error:?}"))?;
     let official_key = groth16::prepare_verifying_key(&official_params.vk);
+    #[cfg(not(feature = "published-loader"))]
     let native_key = native_params.verifying_key();
+    #[cfg(feature = "published-loader")]
+    let native_key = {
+        let official_counts = [
+            official_params.vk.ic.len(),
+            official_params.h.len(),
+            official_params.l.len(),
+            official_params.a.len(),
+            official_params.b_g1.len(),
+            official_params.b_g2.len(),
+        ];
+        ensure!(
+            official_counts[..3] == [6, 8_191, 7_821] && official_counts[4] == official_counts[5],
+            "unexpected official Sapling Output table lengths: {official_counts:?}"
+        );
+        let loaded_counts = [
+            native_params.vk.ic.len(),
+            native_params.h.len(),
+            native_params.l.len(),
+            native_params.a.len(),
+            native_params.b_g1.len(),
+            native_params.b_g2.len(),
+        ];
+        ensure!(
+            loaded_counts == official_counts,
+            "published Sapling Output table lengths {loaded_counts:?} differ from official {official_counts:?}"
+        );
+        published_loader::lean_key(&parameters, SaplingParameterKind::Output, &native_params)?
+    };
 
     let (official_witness, native_witness) = fixture()?;
     let official_blinders = fixture_blinders(&[0x37; 32]);
@@ -295,5 +338,7 @@ fn main() -> Result<()> {
     wasm_verify::verify(&parameters, &official_wire, &native_wire, &public_le)?;
     #[cfg(feature = "native-prove")]
     println!("Created a 192-byte Sapling Output proof through native C ABI and cross-verified it with 160 public input bytes");
+    #[cfg(feature = "published-loader")]
+    println!("Validated published Sapling Output parameter tables and verified both proofs with the lean key");
     Ok(())
 }
