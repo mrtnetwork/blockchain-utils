@@ -1,14 +1,13 @@
 //! A minimal register interpreter for function bodies. This
-//! stage executes the `async`, `assert.eq`/`assert.neq`, and
-//! `add` (on `U64` values) instructions: `async` operands are
-//! loaded as circuit values, a [`CFuture`] is built from the
+//! stage executes `async`, `assert.eq`/`assert.neq`, and
+//! checked `add` and `sub` on `U64` values. For `async`, the
+//! operands are loaded as circuit values and a [`CFuture`] is built from the
 //! current program id, the instruction's function name, and the
 //! argument values, and the future is stored into the
 //! destination register (loading consumes no circuit operations,
 //! mirroring snarkVM's async execution, which is constraint
-//! free); the asserts compute the typed equality/inequality
-//! boolean and enforce it equal to 1; `add` is the checked `U64`
-//! addition. Every other opcode is unsupported here.
+//! free). The asserts compute the typed equality/inequality
+//! boolean and enforce it equal to 1.
 
 use alloc::string::ToString;
 use alloc::vec::Vec;
@@ -54,10 +53,9 @@ fn load_operand(
 }
 
 /// Load one operand as a circuit value, additionally admitting
-/// `U64`/`Field`/`Bool` literals as constants (for the assert and
-/// add executions). Registers clone the stored value;
-/// `caller`/`signer` wrap the supplied addresses; everything
-/// else is unsupported.
+/// `U64`/`Field`/`Bool` literals as constants for assertions and
+/// arithmetic. Registers clone the stored value.
+/// `caller`/`signer` wrap the supplied addresses.
 fn load_value_operand(
     b: &Builder,
     regs: &[Option<CValue>],
@@ -123,9 +121,7 @@ fn execute_assert(
     b.enforce_equal(&result.to_field(), &one)
 }
 
-/// Execute one `add` instruction on `U64` values (checked,
-/// mirroring the circuit integer addition).
-fn execute_add(
+fn execute_checked_u64(
     b: &mut Builder,
     regs: &mut Vec<Option<CValue>>,
     instr: &Instruction,
@@ -136,12 +132,29 @@ fn execute_add(
     if instr.operands.len() != 2 {
         return Err(ExecError::Unsupported);
     }
+    let subtract = instr.opcode == "sub";
+    if subtract {
+        let index = usize::try_from(dest).map_err(|_| ExecError::Unsupported)?;
+        let (assigned, vacant) = regs.split_at_checked(index).ok_or(ExecError::Unsupported)?;
+        if instr.into_mapping.is_some()
+            || instr.cast_type.is_some()
+            || instr.branch_target.is_some()
+            || assigned.iter().any(Option::is_none)
+            || vacant.iter().any(Option::is_some)
+        {
+            return Err(ExecError::Unsupported);
+        }
+    }
     let a = load_value_operand(b, regs, &instr.operands[0], caller, signer)?;
     let other = load_value_operand(b, regs, &instr.operands[1], caller, signer)?;
     match (&a, &other) {
         (CValue::U64(x), CValue::U64(y)) => {
-            let sum = x.add_checked(b, y)?;
-            store(regs, dest, CValue::U64(sum));
+            let result = if subtract {
+                x.sub_checked(b, y)?
+            } else {
+                x.add_checked(b, y)?
+            };
+            store(regs, dest, CValue::U64(result));
             Ok(())
         }
         _ => Err(ExecError::Unsupported),
@@ -193,9 +206,8 @@ pub fn execute_async(
 
 /// Execute a function body's instructions into `regs` (starting
 /// from the caller-supplied input registers). Only `async`,
-/// `assert.eq`/`assert.neq`, and `add` instructions are
-/// supported; the first other opcode yields
-/// [`ExecError::Unsupported`].
+/// `assert.eq`/`assert.neq`, and checked `add` and `sub` on `U64` are
+/// supported. Subtraction writes the next contiguous unassigned register.
 pub fn execute_function_body(
     b: &mut Builder,
     func: &Function,
@@ -208,7 +220,7 @@ pub fn execute_function_body(
         match instr.opcode.as_str() {
             "async" => execute_async(b, regs, instr, current_program_id, caller, signer)?,
             "assert.eq" | "assert.neq" => execute_assert(b, regs, instr, caller, signer)?,
-            "add" => execute_add(b, regs, instr, caller, signer)?,
+            "add" | "sub" => execute_checked_u64(b, regs, instr, caller, signer)?,
             _ => return Err(ExecError::Unsupported),
         }
     }
