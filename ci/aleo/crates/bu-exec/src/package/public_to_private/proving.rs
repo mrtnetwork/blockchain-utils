@@ -1,12 +1,12 @@
 //! Proof generation for the pinned Mainnet public-to-private package.
 
 use alloc::vec::Vec;
-use bu_varuna::aleo::api::{prepare_proving_key, prove_with_key, AleoMode, AleoParams};
+use bu_varuna::aleo::api::{prove_with_key, AleoParams};
 use bu_varuna::aleo::codec::{sonic_proof_to_bytes, AleoVerifyingKey};
 
 use super::super::proving::{
-    check_commitments, checked_verifier, hiding_capacity, proof_seeds, prove_execution_wire,
-    prove_fee_wire, ProofDomains, ProvedPackage, VerifierPin, FEE_PIN,
+    checked_verifier, hiding_capacity, prepare_pinned_proving_key, proof_seeds,
+    prove_execution_wire, prove_fee_wire, ProofDomains, ProvedPackage, VerifierPin, FEE_PIN,
 };
 use super::{constraint, ExecError, Fr, PreparedPublicToPrivatePackage, EXECUTION_BATCH_SIZES};
 
@@ -16,7 +16,7 @@ const PROOF_DOMAINS: ProofDomains = ProofDomains {
 };
 
 // snarkvm-parameters 4.12.0 Mainnet credits verifier, including wrapper version.
-const TRANSFER_PIN: VerifierPin = VerifierPin {
+pub(super) const TRANSFER_PIN: VerifierPin = VerifierPin {
     artifact_sha256: [
         0x64, 0x97, 0xc4, 0xd1, 0xb4, 0xa9, 0xd4, 0xf6, 0xb8, 0x33, 0xa9, 0xbc, 0xde, 0x9e, 0x3c,
         0xc1, 0x50, 0x0c, 0x12, 0xb8, 0x43, 0xb4, 0xda, 0x7c, 0xca, 0x26, 0xcb, 0xa4, 0xb7, 0x60,
@@ -99,12 +99,8 @@ pub fn prove_public_to_private(
         return Err(ExecError::InvalidLength);
     }
 
-    let main_key = prepare_proving_key(params, &package.main.circuit.r1cs, AleoMode::Hiding)
-        .map_err(|_| ExecError::InvalidLength)?;
-    let fee_key = prepare_proving_key(params, &package.fee.circuit.r1cs, AleoMode::Hiding)
-        .map_err(|_| ExecError::InvalidLength)?;
-    check_commitments(main_key.index_commitments(), &keys.transfer)?;
-    check_commitments(fee_key.index_commitments(), &keys.fee)?;
+    let main_key = prepare_pinned_proving_key(params, &package.main.circuit, &keys.transfer)?;
+    let fee_key = prepare_pinned_proving_key(params, &package.fee.circuit, &keys.fee)?;
 
     let execution_proof = prove_with_key(
         &main_key,

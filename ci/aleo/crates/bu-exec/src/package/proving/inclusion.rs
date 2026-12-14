@@ -2,8 +2,8 @@
 
 use alloc::vec::Vec;
 use bu_varuna::aleo::api::{
-    prepare_batch_proving_key, prepare_proving_key, prove_batch_with_keys, prove_with_key,
-    AleoBatchProvingKey, AleoMode, AleoParams, BatchCircuit, BatchInstance,
+    prepare_batch_proving_key, prove_batch_with_keys, prove_with_key, AleoBatchProvingKey,
+    AleoMode, AleoParams, BatchCircuit, BatchInstance,
 };
 use bu_varuna::aleo::codec::{sonic_proof_to_bytes, AleoVerifyingKey};
 use bu_varuna::aleo::r1cs::R1cs;
@@ -14,8 +14,9 @@ use crate::cost::CostBreakdown;
 use super::super::inclusion::InclusionWitness;
 use super::super::ledger::{checked_base_fee, constraint, public_assignment, PreparedTransition};
 use super::{
-    check_commitments, checked_verifier, hiding_capacity, proof_seeds, prove_execution_wire,
-    prove_fee_wire, Fr, ProofDomains, ProofSeed, ProvedPackage, VerifierPin, FEE_PIN,
+    check_commitments, checked_verifier, hiding_capacity, prepare_pinned_proving_key, proof_seeds,
+    prove_envelope_wire, prove_fee_wire, Fr, ProofDomains, ProofSeed, ProvedPackage, VerifierPin,
+    FEE_PIN,
 };
 
 const INCLUDED_G1_POWERS: usize = 524_290;
@@ -124,9 +125,7 @@ pub(in crate::package) fn prove_record_spend<const N: usize>(
         &keys.execution,
         package.batch_sizes,
     )?;
-    let fee_key = prepare_proving_key(params, &package.fee.circuit.r1cs, AleoMode::Hiding)
-        .map_err(|_| ExecError::InvalidLength)?;
-    check_commitments(fee_key.index_commitments(), &keys.fee)?;
+    let fee_key = prepare_pinned_proving_key(params, &package.fee.circuit, &keys.fee)?;
 
     let root = execution.root;
     let execution_wire = execution.prove(package.execution_wire, execution_seed)?;
@@ -168,7 +167,7 @@ impl RecordSpendExecution {
         drop(self);
         drop(seed);
         let proof = sonic_proof_to_bytes(&proof.proof, true).map_err(|_| ExecError::Parse)?;
-        prove_execution_wire(unproved, &proof, &batch_sizes)
+        prove_envelope_wire(unproved, &proof, &batch_sizes)
     }
 }
 

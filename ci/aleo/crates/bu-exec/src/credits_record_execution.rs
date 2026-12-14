@@ -14,6 +14,7 @@ pub(crate) const SPLIT_FEE: u64 = 10_000;
 pub(crate) const SPLIT_FIRST_REGISTER: u64 = 4;
 pub(crate) const SPLIT_CHANGE_REGISTER: u64 = 5;
 pub(crate) const JOIN_RECORD_REGISTER: u64 = 3;
+pub(crate) const FEE_PRIVATE_CHANGE_REGISTER: u64 = 6;
 
 /// The request and record outputs of a credits operation.
 pub struct CreditsRecordCircuit<const N: usize> {
@@ -221,7 +222,7 @@ pub fn build_fee_private(
         &[Record, PublicU64, PublicU64, PublicField],
     )?;
     let function_start = b.num_constraints();
-    let [InjectedRecord(input), Public(InjectedInput::U64(base_fee)), Public(InjectedInput::U64(priority_fee)), Public(InjectedInput::Field(transaction_id))] =
+    let [InjectedRecord(input), Public(InjectedInput::U64(base_fee)), Public(InjectedInput::U64(priority_fee)), Public(InjectedInput::Field(deployment_or_execution_id))] =
         request.inputs.as_slice()
     else {
         return Err(ExecError::InvalidLength);
@@ -232,11 +233,17 @@ pub fn build_fee_private(
         input.microcredits(),
         base_fee,
         priority_fee,
-        transaction_id,
+        deployment_or_execution_id,
     )?;
-    let record = CCreditsRecord::cast(b, input.owner().clone(), change, &request.tvk, 6)?;
+    let record = CCreditsRecord::cast(
+        b,
+        input.owner().clone(),
+        change,
+        &request.tvk,
+        FEE_PRIVATE_CHANGE_REGISTER,
+    )?;
     let response_start = b.num_constraints();
-    let id = response_credits_record_id(b, &request, &record, 6)?;
+    let id = response_credits_record_id(b, &request, &record, FEE_PRIVATE_CHANGE_REGISTER)?;
 
     Ok(CreditsRecordCircuit {
         request,

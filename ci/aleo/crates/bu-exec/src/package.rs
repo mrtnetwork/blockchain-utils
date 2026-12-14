@@ -26,8 +26,12 @@ pub use private_to_public::{
     PreparedPrivateToPublicPackage, PrivateToPublicPackageInputs, ProvedPrivateToPublicPackage,
 };
 pub use public_to_private::{
-    prepare_public_to_private, prove_public_to_private, MainnetPublicToPrivateProofKeys,
-    PreparedPublicToPrivatePackage, ProvedPublicToPrivatePackage, PublicToPrivatePackageInputs,
+    prepare_public_to_private, prepare_public_to_private_with_private_fee, prove_public_to_private,
+    prove_public_to_private_with_private_fee, MainnetPublicToPrivateProofKeys,
+    MainnetPublicToPrivateWithPrivateFeeProofKeys, PreparedPublicToPrivatePackage,
+    PreparedPublicToPrivateWithPrivateFeePackage, ProvedPublicToPrivatePackage,
+    ProvedPublicToPrivateWithPrivateFeePackage, PublicToPrivatePackageInputs,
+    PublicToPrivateWithPrivateFeeInputs,
 };
 pub use authorization::{authorize, authorize_credits, authorize_with_r, AuthorizedTransition, CreditsCall};
 

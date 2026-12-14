@@ -6,13 +6,18 @@ use alloc::vec::Vec;
 use bu_core::ct::{ct_eq, ct_is_zero_slice, ct_zeroize};
 use bu_core::hash::{hmac_sha256, sha256};
 use bu_curves::curve::{bls12_377::Fr, traits::CurvePoint};
-use bu_varuna::aleo::api::{required_prover_g1_powers, AleoMode, AleoVersion};
+use bu_varuna::aleo::api::{
+    prepare_proving_key, required_prover_g1_powers, AleoMode, AleoParams, AleoProvingKey,
+    AleoVersion,
+};
 use bu_varuna::aleo::codec::AleoVerifyingKey;
 use bu_varuna::aleo::kzg::Commitment;
 
 use crate::builder::{BuiltCircuit, ExecError};
 
-use super::ledger::{constraint, execute_transaction_wire, expected_proved_execution_size};
+use super::ledger::{
+    constraint, execute_transaction_wire, expected_proved_execution_size, unproved_fee_wire,
+};
 
 const OFFICIAL_VERIFIER_BYTES: usize = 673;
 
@@ -169,7 +174,26 @@ pub(super) fn check_commitments(
     )
 }
 
+pub(super) fn prepare_pinned_proving_key(
+    params: &AleoParams,
+    circuit: &BuiltCircuit,
+    trusted: &AleoVerifyingKey,
+) -> Result<AleoProvingKey, ExecError> {
+    let key = prepare_proving_key(params, &circuit.r1cs, AleoMode::Hiding)
+        .map_err(|_| ExecError::InvalidLength)?;
+    check_commitments(key.index_commitments(), trusted)?;
+    Ok(key)
+}
+
 pub(super) fn prove_execution_wire(
+    wire: Vec<u8>,
+    proof: &[u8],
+    batch_sizes: &[usize],
+) -> Result<Vec<u8>, ExecError> {
+    prove_envelope_wire(wire, proof, batch_sizes)
+}
+
+pub(super) fn prove_envelope_wire(
     mut wire: Vec<u8>,
     proof: &[u8],
     batch_sizes: &[usize],
@@ -188,27 +212,7 @@ pub(super) fn prove_fee_wire(
     root: &Fr,
     proof: &[u8],
 ) -> Result<Vec<u8>, ExecError> {
-    let mut root_bytes = [0; 32];
-    root.to_bytes_le(&mut root_bytes);
-    let header_len = transition
-        .len()
-        .checked_add(1 + root_bytes.len())
-        .ok_or(ExecError::Overflow)?;
-    let mut wire = Vec::new();
-    wire.try_reserve_exact(header_len)
-        .map_err(|_| ExecError::Overflow)?;
-    wire.push(1); // Fee wire version.
-    wire.extend_from_slice(transition);
-    wire.extend_from_slice(&root_bytes);
-    let unproved_len = u64::try_from(header_len)
-        .map_err(|_| ExecError::Overflow)?
-        .checked_add(1)
-        .ok_or(ExecError::Overflow)?;
-    let expected_len = expected_proved_execution_size(unproved_len, &[1])?;
-    append_proof(&mut wire, proof)?;
-    let actual_len = u64::try_from(wire.len()).map_err(|_| ExecError::Overflow)?;
-    constraint(actual_len == expected_len)?;
-    Ok(wire)
+    prove_envelope_wire(unproved_fee_wire(transition, root)?, proof, &[1])
 }
 
 fn append_proof(wire: &mut Vec<u8>, proof: &[u8]) -> Result<(), ExecError> {

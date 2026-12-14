@@ -1,7 +1,13 @@
-//! Prepare a Mainnet public-to-private transfer and its public fee.
+//! Prepare a Mainnet public-to-private transfer and its fee.
 
+mod private_fee;
 mod proving;
 
+pub use private_fee::{
+    prepare_public_to_private_with_private_fee, prove_public_to_private_with_private_fee,
+    MainnetPublicToPrivateWithPrivateFeeProofKeys, PreparedPublicToPrivateWithPrivateFeePackage,
+    ProvedPublicToPrivateWithPrivateFeePackage, PublicToPrivateWithPrivateFeeInputs,
+};
 pub use proving::{
     prove_public_to_private, MainnetPublicToPrivateProofKeys, ProvedPublicToPrivatePackage,
 };
@@ -34,6 +40,13 @@ use super::{
 
 const MAIN_FUNCTION: &str = "transfer_public_to_private";
 const EXECUTION_BATCH_SIZES: &[usize] = &[1];
+
+struct PreparedExecution {
+    main: PreparedTransition,
+    wire: Vec<u8>,
+    id: Fr,
+    cost: CostBreakdown,
+}
 
 /// Inputs to a Mainnet transfer from the signer's public balance into a private record.
 pub struct PublicToPrivatePackageInputs<'a> {
@@ -121,15 +134,12 @@ pub fn prepare_public_to_private(
     constraint(!inputs.expected_global_state_root.is_zero())?;
     let (main_r, fee_r) =
         distinct_request_randomizers(inputs.private_key, &inputs.main_nonce, &inputs.fee_nonce)?;
-    let main = prepare_main(inputs, &main_r)?;
-    let execution_id = execution_id(&[main.id]);
-    let execution_wire = execution_wire(&main.wire, &inputs.expected_global_state_root)?;
-    let size = u64::try_from(execution_wire.len()).map_err(|_| ExecError::Overflow)?;
-    let cost = checked_base_fee(
-        size,
-        EXECUTION_BATCH_SIZES,
-        finalize_cost_v3(program, MAIN_FUNCTION)?,
-    )?;
+    let PreparedExecution {
+        main,
+        wire: execution_wire,
+        id: execution_id,
+        cost,
+    } = prepare_execution(inputs, &main_r, program)?;
     let fee = prepare_fee(
         program,
         inputs.private_key,
@@ -148,6 +158,28 @@ pub fn prepare_public_to_private(
         transaction_id,
         cost,
         priority_fee: inputs.priority_fee,
+    })
+}
+
+fn prepare_execution(
+    inputs: &PublicToPrivatePackageInputs<'_>,
+    r: &EdwardsBls12Scalar,
+    program: &Program,
+) -> Result<PreparedExecution, ExecError> {
+    let main = prepare_main(inputs, r)?;
+    let id = execution_id(&[main.id]);
+    let wire = execution_wire(&main.wire, &inputs.expected_global_state_root)?;
+    let size = u64::try_from(wire.len()).map_err(|_| ExecError::Overflow)?;
+    let cost = checked_base_fee(
+        size,
+        EXECUTION_BATCH_SIZES,
+        finalize_cost_v3(program, MAIN_FUNCTION)?,
+    )?;
+    Ok(PreparedExecution {
+        main,
+        wire,
+        id,
+        cost,
     })
 }
 

@@ -276,6 +276,22 @@ pub(super) fn execution_wire(main_wire: &[u8], root: &Fr) -> Result<Vec<u8>, Exe
     Ok(wire)
 }
 
+pub(super) fn unproved_fee_wire(transition: &[u8], root: &Fr) -> Result<Vec<u8>, ExecError> {
+    let mut root_bytes = [0; 32];
+    root.to_bytes_le(&mut root_bytes);
+    let size = transition
+        .len()
+        .checked_add(1 + root_bytes.len() + 1)
+        .ok_or(ExecError::Overflow)?;
+    let mut wire = Vec::new();
+    wire.try_reserve_exact(size).map_err(|_| ExecError::Overflow)?;
+    wire.push(1); // Fee version.
+    wire.extend_from_slice(transition);
+    wire.extend_from_slice(&root_bytes);
+    wire.push(0); // Absent proof.
+    Ok(wire)
+}
+
 pub(super) fn execute_transaction_wire(
     transaction_id: &Fr,
     execution: &[u8],
