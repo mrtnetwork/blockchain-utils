@@ -1,17 +1,19 @@
 //! A minimal register interpreter for function bodies. It executes `async`,
-//! `assert.eq`/`assert.neq`, `is.eq`/`is.neq`, field `add`, `sub`, `mul`
-//! and `square`, checked `add` and `sub` on `U64`, and `ternary` with field,
-//! Boolean, `U64`, or address alternatives. For `async`, a [`CFuture`] is built
-//! from the current program id, the instruction's function name, and the loaded
-//! circuit argument values, then stored into the destination register
-//! (loading consumes no circuit operations,
+//! `assert.eq`/`assert.neq`, `is.eq`/`is.neq`, field `add`, `sub`, `mul`,
+//! `square`, `neg`, `double`, and `inv`, checked `add` and `sub` on `U64`, and
+//! `ternary` with field, Boolean, `U64`, or address alternatives. For `async`, a
+//! [`CFuture`] is built from the current program id, the instruction's function
+//! name, and the loaded circuit argument values, then stored into the
+//! destination register (loading consumes no circuit operations,
 //! mirroring snarkVM's async execution, which is constraint
 //! free). The asserts compute the typed equality/inequality
-//! boolean and enforce it equal to 1.
+//! boolean and enforce it equal to 1. Result-producing comparisons also
+//! accept scalar and group registers.
 
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
+use crate::bhp_circuit::inverse_field;
 use crate::builder::{Builder, CBool, CField, ExecError};
 use crate::program::{Function, Instruction, Literal, Operand};
 use crate::response::CFuture;
@@ -106,11 +108,12 @@ fn compare_operands(
     let a = resolve_operand(regs, a, caller, signer)?;
     let other = resolve_operand(regs, other, caller, signer)?;
     let ty = a.plaintext_type();
-    if !matches!(ty, Some("u64" | "field" | "address" | "boolean")) || ty != other.plaintext_type()
-    {
+    let yields_result = matches!(instr.opcode.as_str(), "is.eq" | "is.neq");
+    let supported = matches!(ty, Some("u64" | "field" | "address" | "boolean"))
+        || (yields_result && matches!(ty, Some("scalar" | "group")));
+    if !supported || ty != other.plaintext_type() {
         return Err(ExecError::Unsupported);
     }
-    let yields_result = matches!(instr.opcode.as_str(), "is.eq" | "is.neq");
     let compare_fields: fn(&mut Builder, &CField, &CField) -> Result<CBool, ExecError> =
         if yields_result {
             Builder::is_equal_for_comparison
@@ -123,6 +126,8 @@ fn compare_operands(
         (CValue::Address(x), CValue::Address(y)) => {
             x.group().is_equal_with(b, y.group(), compare_fields)
         }
+        (CValue::Scalar(x), CValue::Scalar(y)) => compare_fields(b, &x.to_field(), &y.to_field()),
+        (CValue::Group(x), CValue::Group(y)) => x.is_equal_with(b, &y, compare_fields),
         (CValue::Bool(x), CValue::Bool(y)) if yields_result => Ok(b.bool_xor(&x, &y)?.not()),
         // Preserve the existing Boolean assertion relation.
         (CValue::Bool(x), CValue::Bool(y)) => b.is_equal(&x.to_field(), &y.to_field()),
@@ -182,16 +187,17 @@ fn execute_arithmetic(
     }
 }
 
-fn execute_field_product(
+fn execute_field_operation(
     b: &mut Builder,
     regs: &[Option<CValue>],
     instr: &Instruction,
     caller: &CAddress,
     signer: &CAddress,
 ) -> Result<CValue, ExecError> {
-    let (a, other) = match (instr.opcode.as_str(), instr.operands.as_slice()) {
+    let opcode = instr.opcode.as_str();
+    let (a, other) = match (opcode, instr.operands.as_slice()) {
         ("mul", [a, other]) => (a, Some(other)),
-        ("square", [a]) => (a, None),
+        ("square" | "neg" | "double" | "inv", [a]) => (a, None),
         _ => return Err(ExecError::Unsupported),
     };
     let a = resolve_operand(regs, a, caller, signer)?;
@@ -208,9 +214,12 @@ fn execute_field_product(
     let CValue::Field(a) = a.load(b)? else {
         return Err(ExecError::Unsupported);
     };
-    match other.map(|operand| operand.load(b)).transpose()? {
-        Some(CValue::Field(other)) => Ok(CValue::Field(b.mul(&a, &other)?)),
-        None => Ok(CValue::Field(b.square(&a)?)),
+    match (opcode, other.map(|operand| operand.load(b)).transpose()?) {
+        ("mul", Some(CValue::Field(other))) => Ok(CValue::Field(b.mul(&a, &other)?)),
+        ("square", None) => Ok(CValue::Field(b.square(&a)?)),
+        ("neg", None) => Ok(CValue::Field(a.neg())),
+        ("double", None) => Ok(CValue::Field(a.add(&a))),
+        ("inv", None) => Ok(CValue::Field(inverse_field(b, &a)?)),
         _ => Err(ExecError::Unsupported),
     }
 }
@@ -383,9 +392,9 @@ pub fn execute_function_body(
                 check_destination(instr, next)?;
                 execute_arithmetic(b, regs, instr, caller, signer)?
             }
-            "mul" | "square" => {
+            "mul" | "square" | "neg" | "double" | "inv" => {
                 check_destination(instr, next)?;
-                execute_field_product(b, regs, instr, caller, signer)?
+                execute_field_operation(b, regs, instr, caller, signer)?
             }
             "ternary" => {
                 check_destination(instr, next)?;

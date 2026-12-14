@@ -190,7 +190,7 @@ fn montgomery_add(
 
 
 pub(crate) fn inverse_field(b: &mut Builder, f: &CField) -> Result<CField, ExecError> {
-    let inverse_value = f.value().invert().unwrap_or_else(|_| Fr::zero());
+    let inverse_value = f.value().invert_or_zero();
     let inverse = witness_field(b, inverse_value, f.is_constant());
     let one = b.one();
     b.enforce(f, &inverse, &one)?;
