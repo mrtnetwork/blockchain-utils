@@ -2,7 +2,7 @@ use anyhow::{anyhow, ensure, Context, Result};
 use bu_curves::curve::bls12_377::{pairing, Fr, G1Point, G2Point};
 use bu_curves::curve::EdwardsBls12Point;
 use bu_exec::{build_inclusion_v1, BuiltCircuit, InclusionV1Inputs, StatePathValue};
-use bu_varuna::aleo::api::{prove_mode, AleoMode, AleoParams, AleoVersion};
+use bu_varuna::aleo::api::{prove_mode, AleoMode, AleoParams, AleoVersion, ALEO_EXTENSION_DEGREE};
 use bu_varuna::aleo::codec::sonic_proof_to_bytes;
 use snarkvm_algorithms::snark::varuna::{
     AHPForR1CS, CircuitVerifyingKey, VarunaHidingMode, VarunaVersion,
@@ -146,8 +146,14 @@ fn convert_g1_slice(points: &[G1Affine]) -> Result<Vec<G1Point>> {
 }
 
 fn official_params(vk: &CircuitVerifyingKey<Bls12_377>) -> Result<AleoParams> {
-    // The official inclusion verifying key carries the padded and augmented circuit dimensions.
-    let prefix_len = vk.circuit_info.max_degree::<SnarkFr, VarunaHidingMode>()? + 1;
+    // Use the official AHP sizing and include the full BU hiding-mask polynomial.
+    let official_prefix_len = vk.circuit_info.max_degree::<SnarkFr, VarunaHidingMode>()? + 1;
+    let variable_domain = vk
+        .circuit_info
+        .num_public_and_private_variables
+        .next_power_of_two();
+    let mask_coefficients = 2 * variable_domain + 2 * ALEO_EXTENSION_DEGREE - 2;
+    let prefix_len = official_prefix_len.max(mask_coefficients);
     let mut bounds = InclusionAhp::get_degree_bounds(&vk.circuit_info)?.to_vec();
     bounds.sort_unstable();
     bounds.dedup();
