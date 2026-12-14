@@ -67,13 +67,9 @@ impl BellmanVerifyingKey {
         let gamma_g2 = read_g2(bytes, &mut off, checked)?;
         let delta_g1 = read_g1(bytes, &mut off, checked)?;
         let delta_g2 = read_g2(bytes, &mut off, checked)?;
-        let n_ic = read_u32_be(bytes, &mut off)? as usize;
-        if n_ic == 0 {
+        let ic = read_g1_vec(bytes, &mut off, checked)?;
+        if ic.is_empty() {
             return Err(Groth16Error::InvalidLength);
-        }
-        let mut ic = Vec::with_capacity(n_ic);
-        for _ in 0..n_ic {
-            ic.push(read_g1(bytes, &mut off, checked)?);
         }
         Ok((
             Self {
@@ -123,7 +119,7 @@ impl ZcashParameters {
         Ok(out)
     }
 
-    /// Decode Sapling-style params blob. Consumes the entire buffer.
+    /// Decode the Sapling-style parameters prefix, accepting a trailing suffix.
     pub fn decode(bytes: &[u8], checked: bool) -> Groth16Result<Self> {
         let (vk, mut off) = BellmanVerifyingKey::decode(bytes, checked)?;
         let h = read_g1_vec(bytes, &mut off, checked)?;
@@ -179,6 +175,28 @@ fn read_u32_be(bytes: &[u8], off: &mut usize) -> Groth16Result<u32> {
     b.copy_from_slice(&bytes[*off..*off + 4]);
     *off += 4;
     Ok(u32::from_be_bytes(b))
+}
+
+fn read_point_vec<T>(
+    bytes: &[u8],
+    off: &mut usize,
+    checked: bool,
+    wire_width: usize,
+    read_point: impl Fn(&[u8], &mut usize, bool) -> Groth16Result<T>,
+) -> Groth16Result<Vec<T>> {
+    let raw_count = read_u32_be(bytes, off)?;
+    let count = usize::try_from(raw_count).map_err(|_| Groth16Error::InvalidLength)?;
+    if count > (bytes.len() - *off) / wire_width {
+        return Err(Groth16Error::InvalidLength);
+    }
+    let mut points = Vec::new();
+    points
+        .try_reserve_exact(count)
+        .map_err(|_| Groth16Error::InvalidLength)?;
+    for _ in 0..count {
+        points.push(read_point(bytes, off, checked)?);
+    }
+    Ok(points)
 }
 
 fn write_g1(out: &mut Vec<u8>, p: &G1Point) -> Groth16Result<()> {
@@ -248,19 +266,9 @@ fn write_g2_vec(out: &mut Vec<u8>, v: &[G2Point]) -> Groth16Result<()> {
 }
 
 fn read_g1_vec(bytes: &[u8], off: &mut usize, checked: bool) -> Groth16Result<Vec<G1Point>> {
-    let n = read_u32_be(bytes, off)? as usize;
-    let mut v = Vec::with_capacity(n);
-    for _ in 0..n {
-        v.push(read_g1(bytes, off, checked)?);
-    }
-    Ok(v)
+    read_point_vec(bytes, off, checked, G1_U, read_g1)
 }
 
 fn read_g2_vec(bytes: &[u8], off: &mut usize, checked: bool) -> Groth16Result<Vec<G2Point>> {
-    let n = read_u32_be(bytes, off)? as usize;
-    let mut v = Vec::with_capacity(n);
-    for _ in 0..n {
-        v.push(read_g2(bytes, off, checked)?);
-    }
-    Ok(v)
+    read_point_vec(bytes, off, checked, G2_U, read_g2)
 }
