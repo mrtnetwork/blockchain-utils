@@ -1,0 +1,15 @@
+[package]
+name = "bu-halo2"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+bu-core = { path = "../bu-core", version = "0.1.0", default-features = false }
+bu-curves = { path = "../bu-curves", version = "0.1.0", default-features = false }
+
+[features]
+default = ["std", "orchard-halo2"]
+alloc = ["bu-core/alloc", "bu-curves/alloc"]
+std = ["alloc", "bu-core/std", "bu-curves/std"]
+orchard-halo2 = ["alloc"]

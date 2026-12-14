@@ -1,0 +1,12 @@
+[package]
+name = "bu-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[features]
+default = ["std", "multicore", "aleo"]
+alloc = []
+std = ["alloc"]
+multicore = ["std"]
+aleo = ["alloc"]

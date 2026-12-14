@@ -1,0 +1,15 @@
+[package]
+name = "bu-curves"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+bu-core = { path = "../bu-core", version = "0.1.0", default-features = false }
+
+[features]
+default = ["std", "aleo"]
+alloc = ["bu-core/alloc"]
+std = ["alloc", "bu-core/std"]
+aleo = ["alloc"]
+groth16-prover = ["alloc"]

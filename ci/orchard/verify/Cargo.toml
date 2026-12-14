@@ -1,0 +1,16 @@
+[package]
+name = "orchard-verify-oracle"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "=1.0.105"
+bu-halo2 = { path = "../crates/bu-halo2" }
+group = "=0.14.0"
+halo2_proofs = { version = "=0.4.1", default-features = false }
+orchard = { version = "=0.16.0", default-features = false, features = ["circuit"] }
+pasta_curves = "=0.6.1"
+sha2 = "=0.10.9"
