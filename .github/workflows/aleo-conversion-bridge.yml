@@ -1,0 +1,31 @@
+name: Aleo conversion bridge proofs
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  conversion-bridge:
+    if: ${{ contains(github.event.head_commit.message, '[test-conversion-bridge]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        conversion: [private-to-public, public-to-private]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify a canonical conversion bridge transaction with snarkVM
+        working-directory: ci/aleo/conversion-bridge-proof
+        shell: bash
+        env:
+          CONVERSION: ${{ matrix.conversion }}
+        run: |
+          set -o pipefail
+          cargo +stable run --release --locked -- "$CONVERSION" | tee conversion-bridge.log
+          grep -Fx "Mainnet conversion bridge $CONVERSION transaction, execution and fee verified" conversion-bridge.log

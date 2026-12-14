@@ -1,0 +1,289 @@
+extern crate alloc;
+extern crate self as bu_exec;
+
+pub use baseline_exec::{
+    build_inclusion_v1, builder, credits_record, BuiltCircuit, InclusionV1Inputs, StatePathValue,
+};
+
+pub mod state_path {
+    pub use baseline_exec::state_path::StatePathValue;
+
+    // The baseline already encodes this exact version 1 width.
+    pub const STATE_PATH_WIRE_BYTES: usize = 2448;
+}
+
+mod aleo_transactions;
+#[path = "program_adapter.rs"]
+pub mod package;
+#[path = "../../private-public-proof/src/reference.rs"]
+#[allow(dead_code)]
+mod private_public;
+#[path = "../../public-private-proof/src/reference.rs"]
+#[allow(dead_code)]
+mod public_private;
+#[path = "../../inclusion-proof/src/support.rs"]
+#[allow(dead_code)]
+mod support;
+
+use std::io::Cursor;
+
+use aleo_transactions::{prove_transaction, Operation};
+use anyhow::{anyhow, ensure, Context, Result};
+use bu_core::ct::ct_zeroize;
+use bu_curves::curve::bls12_377::Fr;
+use snarkvm_algorithms::snark::varuna::VarunaVersion;
+use snarkvm_console_account::Address;
+use snarkvm_console_network::{ConsensusVersion, MainnetV0 as N};
+use snarkvm_ledger_block::{Execution, Fee, Transaction};
+use snarkvm_parameters::mainnet::{
+    FeePublicVerifier, InclusionVerifier, TransferPrivateToPublicVerifier,
+    TransferPublicToPrivateVerifier,
+};
+use snarkvm_synthesizer_process::{execution_cost, InclusionVersion, Process};
+use snarkvm_synthesizer_program::Program;
+use snarkvm_synthesizer_snark::{Proof, VerifyingKey};
+use snarkvm_utilities::{FromBytes, ToBytes};
+
+fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    let case = args.next().context("expected one conversion case")?;
+    ensure!(args.next().is_none(), "expected one conversion case");
+    ensure!(
+        matches!(case.as_str(), "private-to-public" | "public-to-private"),
+        "unknown conversion case"
+    );
+    let program = baseline_exec::program::parse_program(&Program::<N>::credits()?.to_string())
+        .map_err(|err| anyhow!("parse pinned credits program: {err:?}"))?;
+    package::install_program(program).map_err(|err| anyhow!("install fixture program: {err:?}"))?;
+    let process = Process::<N>::load().context("load pinned Mainnet process")?;
+    match case.as_str() {
+        "private-to-public" => private_to_public(&process)?,
+        "public-to-private" => public_to_private(&process)?,
+        _ => unreachable!(),
+    }
+    println!("Mainnet conversion bridge {case} transaction, execution and fee verified");
+    Ok(())
+}
+
+fn private_to_public(process: &Process<N>) -> Result<()> {
+    let fixture = private_public::fixture(process)?;
+    let root = private_public::trusted_global_state_root()?;
+    ensure!(root.ct_eq(&private_public::field(&fixture.path.global_state_root())?) == 1);
+    let (main_nonce, fee_nonce) = private_public::request_nonces()?;
+    let mut packet = common_inputs(
+        &fixture.recipient,
+        private_public::AMOUNT,
+        private_public::PRIORITY,
+        main_nonce,
+        fee_nonce,
+        root,
+    )?;
+    packet.push(1); // V1 spent record.
+    packet.extend_from_slice(&Address::try_from(&fixture.owner_key)?.to_bytes_le()?);
+    packet.extend_from_slice(&fixture.spend.nonce().to_bytes_le()?);
+    packet.extend_from_slice(&private_public::BALANCE.to_le_bytes());
+    packet.extend_from_slice(&fixture.path.to_bytes_le()?);
+    ensure!(packet.len() == 2698);
+
+    let verifiers = [
+        TransferPrivateToPublicVerifier::load_bytes()?,
+        InclusionVerifier::load_bytes()?,
+        FeePublicVerifier::load_bytes()?,
+    ];
+    let wire = run_bridge(Operation::PrivateToPublic, packet, &verifiers, 524_290)?;
+    let expected = Expected {
+        transaction_id_le: "3a452b7be4477592df4fa4fad135a4c9e6513e715bdce5a9312041c70e3ba20c",
+        batches: &[1, 1],
+        fee: (fixture.base_fee, 2174, 652),
+        priority: private_public::PRIORITY,
+        consensus: private_public::CONSENSUS,
+    };
+    verify_transaction(process, &wire, &fixture.execution, &fixture.fee, expected)
+}
+
+fn public_to_private(process: &Process<N>) -> Result<()> {
+    let fixture = public_private::fixture(process)?;
+    let root = Fr::from_u64(19);
+    ensure!(
+        root.ct_eq(&public_private::field(
+            &fixture.execution.global_state_root()
+        )?) == 1
+    );
+    let (main_nonce, fee_nonce) = public_private::request_nonces()?;
+    let packet = common_inputs(
+        &fixture.recipient,
+        public_private::AMOUNT,
+        public_private::PRIORITY,
+        main_nonce,
+        fee_nonce,
+        root,
+    )?;
+    let verifiers = [
+        TransferPublicToPrivateVerifier::load_bytes()?,
+        FeePublicVerifier::load_bytes()?,
+    ];
+    let wire = run_bridge(Operation::PublicToPrivate, packet, &verifiers, 131_072)?;
+    let expected = Expected {
+        transaction_id_le: "f869c7c91fea7f84ef4ada6afe81ef86a43c14f0f02e46adab769eac69d3220c",
+        batches: &[1],
+        fee: (
+            public_private::BASE_FEE,
+            public_private::STORAGE_FEE,
+            public_private::FINALIZE_FEE,
+        ),
+        priority: public_private::PRIORITY,
+        consensus: public_private::CONSENSUS,
+    };
+    verify_transaction(process, &wire, &fixture.execution, &fixture.fee, expected)
+}
+
+fn common_inputs(
+    recipient: &Address<N>,
+    amount: u64,
+    priority: u64,
+    main_nonce: Fr,
+    fee_nonce: Fr,
+    root: Fr,
+) -> Result<Vec<u8>> {
+    let mut packet = vec![1];
+    push_field(&mut packet, Fr::one()); // Synthetic Mainnet signer seed.
+    packet.extend_from_slice(&recipient.to_bytes_le()?);
+    packet.extend_from_slice(&amount.to_le_bytes());
+    packet.extend_from_slice(&priority.to_le_bytes());
+    for field in [main_nonce, fee_nonce, root] {
+        push_field(&mut packet, field);
+    }
+    ensure!(packet.len() == 177);
+    Ok(packet)
+}
+
+fn push_field(packet: &mut Vec<u8>, field: Fr) {
+    let mut bytes = [0; 32];
+    field.to_bytes_le(&mut bytes);
+    packet.extend_from_slice(&bytes);
+}
+
+fn run_bridge(
+    operation: Operation,
+    mut packet: Vec<u8>,
+    artifacts: &[Vec<u8>],
+    capacity: usize,
+) -> Result<Vec<u8>> {
+    let keys: Vec<VerifyingKey<N>> = artifacts
+        .iter()
+        .map(|bytes| canonical(bytes))
+        .collect::<Result<_>>()?;
+    let inner_keys: Vec<_> = keys.iter().map(|key| &**key).collect();
+    let params = support::official_params_for_keys(&inner_keys, capacity)?;
+    let mut entropy: [u8; 32] = rand::random();
+    let wire = prove_transaction(operation, &params, &packet, &artifacts.concat(), &entropy);
+    ct_zeroize(&mut packet);
+    ct_zeroize(&mut entropy);
+    wire.map_err(|err| anyhow!("canonical transaction bridge failed: {err:?}"))
+}
+
+struct Expected {
+    transaction_id_le: &'static str,
+    batches: &'static [usize],
+    fee: (u64, u64, u64),
+    priority: u64,
+    consensus: ConsensusVersion,
+}
+
+fn verify_transaction(
+    process: &Process<N>,
+    wire: &[u8],
+    unproved_execution: &Execution<N>,
+    unproved_fee: &Fee<N>,
+    expected: Expected,
+) -> Result<()> {
+    let transaction: Transaction<N> = canonical(wire)?;
+    let Transaction::Execute(id, _, execution, Some(fee)) = &transaction else {
+        anyhow::bail!("expected an Execute transaction with a public fee");
+    };
+    let expected_id =
+        Transaction::from_execution(unproved_execution.clone(), Some(unproved_fee.clone()))?.id();
+    ensure!(*id == expected_id);
+    let id_le: String = id
+        .to_bytes_le()?
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    ensure!(id_le == expected.transaction_id_le);
+
+    let execution_id = execution.to_execution_id()?;
+    ensure!(execution_id == unproved_execution.to_execution_id()?);
+    ensure!(fee.deployment_or_execution_id()? == execution_id);
+    ensure!(fee.is_fee_public());
+    ensure!(execution.global_state_root() == unproved_execution.global_state_root());
+    ensure!(fee.global_state_root() == execution.global_state_root());
+    check_proof_frame(
+        unproved_execution,
+        execution,
+        execution.proof(),
+        expected.batches,
+    )?;
+    check_proof_frame(unproved_fee, fee, fee.proof(), &[1])?;
+
+    let (minimum, (storage, finalize)) = execution_cost(process, execution, expected.consensus)?;
+    ensure!((minimum, storage, finalize) == expected.fee);
+    ensure!(execution.size_in_bytes()? == storage);
+    ensure!(*fee.base_amount()? == minimum);
+    ensure!(*fee.priority_amount()? == expected.priority);
+    ensure!(*fee.amount()? == minimum + expected.priority);
+
+    Process::verify_execution(
+        expected.consensus,
+        VarunaVersion::V3,
+        InclusionVersion::V1,
+        execution,
+        &process.get_stacks(execution.transitions(), false)?,
+    )
+    .context("snarkVM rejected the bridge execution proof")?;
+    process
+        .verify_fee(
+            expected.consensus,
+            VarunaVersion::V3,
+            InclusionVersion::V1,
+            fee,
+            execution_id,
+        )
+        .context("snarkVM rejected the bridge fee proof")?;
+    let reconstructed = Transaction::from_execution(execution.as_ref().clone(), Some(fee.clone()))?;
+    ensure!(reconstructed.id() == expected_id && reconstructed.to_bytes_le()? == wire);
+    Ok(())
+}
+
+fn canonical<T: FromBytes + ToBytes>(wire: &[u8]) -> Result<T> {
+    let mut reader = Cursor::new(wire);
+    let value = T::read_le(&mut reader)?;
+    ensure!(reader.position() == wire.len() as u64 && value.to_bytes_le()? == wire);
+    Ok(value)
+}
+
+fn check_proof_frame<T: ToBytes>(
+    unproved: &T,
+    proved: &T,
+    proof: Option<&Proof<N>>,
+    batches: &[usize],
+) -> Result<()> {
+    let proof = proof.context("missing bridge proof")?;
+    ensure!(proof.is_hiding() && proof.batch_sizes() == batches);
+    let proof = proof.to_bytes_le()?;
+    ensure!(
+        proof.first() == Some(&1),
+        "unexpected synthesizer proof wrapper"
+    );
+    let mut expected = unproved.to_bytes_le()?;
+    ensure!(
+        expected.pop() == Some(0),
+        "expected an absent proof in the reference"
+    );
+    expected.push(1);
+    expected.extend_from_slice(&proof);
+    ensure!(
+        expected == proved.to_bytes_le()?,
+        "bridge proof envelope differs from the reference"
+    );
+    Ok(())
+}
