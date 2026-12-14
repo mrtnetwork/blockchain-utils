@@ -115,12 +115,8 @@ fn compare_operands(
     if !supported || ty != other.plaintext_type() {
         return Err(ExecError::Unsupported);
     }
-    let compare_fields: fn(&mut Builder, &CField, &CField) -> Result<CBool, ExecError> =
-        if yields_result {
-            Builder::is_equal_for_comparison
-        } else {
-            Builder::is_equal
-        };
+    let inequality = matches!(instr.opcode.as_str(), "assert.neq" | "is.neq");
+    let compare_fields = Builder::is_equal_for_comparison;
     let equal = match (a.load(b)?, other.load(b)?) {
         (CValue::U64(x), CValue::U64(y)) => x.is_equal_with(b, &y, compare_fields),
         (CValue::Field(x), CValue::Field(y)) => compare_fields(b, &x, &y),
@@ -129,12 +125,13 @@ fn compare_operands(
         }
         (CValue::Scalar(x), CValue::Scalar(y)) => compare_fields(b, &x.to_field(), &y.to_field()),
         (CValue::Group(x), CValue::Group(y)) => x.is_equal_with(b, &y, compare_fields),
-        (CValue::Bool(x), CValue::Bool(y)) if yields_result => Ok(b.bool_xor(&x, &y)?.not()),
-        // Preserve the existing Boolean assertion relation.
-        (CValue::Bool(x), CValue::Bool(y)) => b.is_equal(&x.to_field(), &y.to_field()),
+        (CValue::Bool(x), CValue::Bool(y)) => {
+            let unequal = b.bool_xor(&x, &y)?;
+            return Ok(if inequality { unequal } else { unequal.not() });
+        }
         _ => return Err(ExecError::Unsupported),
     }?;
-    if matches!(instr.opcode.as_str(), "assert.neq" | "is.neq") {
+    if inequality {
         Ok(equal.not())
     } else {
         Ok(equal)
