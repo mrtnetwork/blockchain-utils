@@ -1,6 +1,6 @@
 //! A minimal register interpreter for function bodies. This
 //! stage executes `async`, `assert.eq`/`assert.neq`, and
-//! checked `add` and `sub` on `U64` values. For `async`, the
+//! `add` and `sub` on fields and checked `U64` values. For `async`, the
 //! operands are loaded as circuit values and a [`CFuture`] is built from the
 //! current program id, the instruction's function name, and the
 //! argument values, and the future is stored into the
@@ -150,7 +150,7 @@ fn execute_assert(
     b.enforce_equal(&result.to_field(), &one)
 }
 
-fn execute_checked_u64(
+fn execute_arithmetic(
     b: &mut Builder,
     regs: &[Option<CValue>],
     instr: &Instruction,
@@ -162,18 +162,24 @@ fn execute_checked_u64(
     };
     let a = resolve_operand(regs, a, caller, signer)?;
     let other = resolve_operand(regs, other, caller, signer)?;
-    if a.plaintext_type() != Some("u64") || other.plaintext_type() != Some("u64") {
+    let ty = a.plaintext_type();
+    if !matches!(ty, Some("u64" | "field")) || ty != other.plaintext_type() {
         return Err(ExecError::Unsupported);
     }
-    let (CValue::U64(a), CValue::U64(other)) = (a.load(b)?, other.load(b)?) else {
-        return Err(ExecError::Unsupported);
-    };
-    let result = if instr.opcode == "sub" {
-        a.sub_checked(b, &other)?
-    } else {
-        a.add_checked(b, &other)?
-    };
-    Ok(CValue::U64(result))
+    let subtract = instr.opcode == "sub";
+    match (a.load(b)?, other.load(b)?) {
+        (CValue::U64(a), CValue::U64(other)) => Ok(CValue::U64(if subtract {
+            a.sub_checked(b, &other)?
+        } else {
+            a.add_checked(b, &other)?
+        })),
+        (CValue::Field(a), CValue::Field(other)) => Ok(CValue::Field(if subtract {
+            a.sub(&other)
+        } else {
+            a.add(&other)
+        })),
+        _ => Err(ExecError::Unsupported),
+    }
 }
 
 fn next_register(regs: &[Option<CValue>]) -> Result<usize, ExecError> {
@@ -298,7 +304,7 @@ pub fn execute_function_body(
             }
             "add" | "sub" => {
                 check_destination(instr, next)?;
-                execute_checked_u64(b, regs, instr, caller, signer)?
+                execute_arithmetic(b, regs, instr, caller, signer)?
             }
             _ => return Err(ExecError::Unsupported),
         };
