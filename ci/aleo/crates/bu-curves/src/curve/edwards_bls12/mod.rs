@@ -23,7 +23,7 @@
 //!
 //! Decode (both paths) validates prime-subgroup membership and rejects
 //! points outside the prime-order subgroup with `InvalidPoint` (see
-//! `is_in_prime_subgroup`); compressed decode additionally rejects
+//! `prime_subgroup_mask`); compressed decode additionally rejects
 //! `x ≥ p` (`InvalidEncoding`) and `x` with no on-curve `y`
 //! (`InvalidPoint`), and uncompressed decode validates the curve
 //! equation. These are public-input decode checks.
@@ -58,88 +58,11 @@ const N_MINUS_1_BE: [u8; 32] = [
     0x52, 0x93, 0xa3, 0xaf, 0xc4, 0x3c, 0x8a, 0xfe, 0xb9, 0x5a, 0xee, 0x9a, 0xc3, 0x3f, 0xd9, 0xfe,
 ];
 
-/// Prime-subgroup membership for public-input decode:
-/// `(n−1)·P + P == identity`, i.e. `n·P == identity`. The identity
-/// passes. Uses the existing CT `Extended::mul` internally — decode is
-/// a public-input path, so branching on the (public) result is fine
-/// and no CT method surface changes.
-fn is_in_prime_subgroup(p: &Extended) -> bool {
+/// Prime-subgroup membership mask computed as `(n−1)·P + P == identity`.
+fn prime_subgroup_mask(point: &Extended) -> u8 {
     let n_minus_1 =
         scalar::Scalar::from_bytes_be(&N_MINUS_1_BE).expect("edwards_bls12 n-1 canonical");
-    p.mul(&n_minus_1).add(p).ct_is_identity() == 1
-}
-
-// Tonelli–Shanks constants for the base field `r` (`r − 1 = Q · 2^47`,
-// `Q` odd; smallest quadratic non-residue `z = 11`, `C0 = z^Q`).
-// Exponent limbs are little-endian integers for `Fr::pow_le`.
-const TS_S: u32 = 47;
-/// `(r − 1) / 2`, LE limbs.
-const TS_EXP_HALF: [u64; 4] = [
-    0x8508c00000000000,
-    0xacd53b7f68000000,
-    0x305a268f2e1bd800,
-    0x955b2af4d1652ab,
-];
-/// `Q`, LE limbs.
-const TS_EXP_Q: [u64; 4] = [
-    0xedfda00000021423,
-    0x9a3cb86f6002b354,
-    0xcabd34594aacc168,
-    0x0000000000002556,
-];
-/// `(Q + 1) / 2`, LE limbs.
-const TS_EXP_Q1H: [u64; 4] = [
-    0x76fed00000010a12,
-    0x4d1e5c37b00159aa,
-    0x655e9a2ca55660b4,
-    0x00000000000012ab,
-];
-/// `11^Q mod r`, big-endian bytes.
-const TS_C0_BE: [u8; 32] = [
-    0x0f, 0x4f, 0x58, 0xd6, 0xb3, 0x38, 0xdb, 0x36, 0x48, 0x0b, 0x0d, 0xa0, 0x8d, 0x4f, 0xf3, 0x9b,
-    0xe5, 0xc1, 0xf1, 0xb8, 0x40, 0x59, 0xd4, 0xcd, 0x72, 0x68, 0x69, 0xaa, 0xa6, 0x23, 0x87, 0x5c,
-];
-
-/// Square root in `Fr` via Tonelli–Shanks. Public-input decode helper:
-/// branches depend only on the (public) input value, never on a secret.
-/// Returns `None` for non-residues.
-fn sqrt_fr(x: &Fr) -> Option<Fr> {
-    let one = Fr::one();
-    if x.is_zero() {
-        return Some(Fr::zero());
-    }
-    if x.pow_le(&TS_EXP_HALF).ct_eq(&one) == 0 {
-        return None;
-    }
-    let mut r = x.pow_le(&TS_EXP_Q1H);
-    let mut t = x.pow_le(&TS_EXP_Q);
-    let mut c = Fr::from_bytes_be(&TS_C0_BE).ok()?;
-    let mut m = TS_S;
-    while t.ct_eq(&one) == 0 {
-        // Least i in 1..m with t^(2^i) == 1.
-        let mut t2i = t.square();
-        let mut i: u32 = 1;
-        while t2i.ct_eq(&one) == 0 {
-            t2i = t2i.square();
-            i += 1;
-            if i >= m {
-                return None;
-            }
-        }
-        let mut b = c;
-        for _ in 0..(m - i - 1) {
-            b = b.square();
-        }
-        r = r.mul(&b);
-        c = b.square();
-        t = t.mul(&c);
-        m = i;
-    }
-    if r.square().ct_eq(x) == 1 {
-        Some(r)
-    } else {
-        None
-    }
+    point.mul(&n_minus_1).add(point).ct_is_identity()
 }
 
 // ---------------------------------------------------------------------------
@@ -326,6 +249,27 @@ impl EdwardsBls12Point {
         }
     }
 
+    /// Recovers the prime-subgroup point for an affine x-coordinate.
+    /// Both y candidates are checked before an invalid point is reported.
+    pub fn from_x_coordinate(x: Fr) -> CurveResult<Self> {
+        let one = Fr::one();
+        let x2 = x.square();
+        let denominator = one.sub(&fe_d().mul(&x2));
+        let y2 = one.add(&x2).mul(&denominator.invert_or_zero());
+        let (y, square) = y2.sqrt_even();
+        let positive = Self::from_affine_coords(x, y);
+        let negative = Self::from_affine_coords(x, y.neg());
+        let positive_ok = prime_subgroup_mask(&positive.inner);
+        let negative_ok = prime_subgroup_mask(&negative.inner);
+        let point = Self::ct_select(positive_ok, &positive, &negative);
+        let denominator_ok = denominator.ct_eq(&Fr::zero()) ^ 1;
+        if (denominator_ok & square & (positive_ok | negative_ok)) == 1 {
+            Ok(point)
+        } else {
+            Err(CurveError::InvalidPoint)
+        }
+    }
+
     /// Affine `(x, y)` coordinates.
     pub fn affine_xy(&self) -> CurveResult<(Fr, Fr)> {
         self.inner.to_affine()
@@ -377,47 +321,10 @@ impl CurvePoint for EdwardsBls12Point {
     }
 
     fn from_bytes(bytes: &[u8]) -> CurveResult<Self> {
-        // Compressed (PINNED, x-only; see module docs): 32-byte LE `x`,
-        // no sign bit. `y` is the unique root of `y² = (1 + x²)/(1 − d·x²)`
-        // whose point is in the prime-order subgroup. Decode is a
-        // public-input path: branches below depend only on the public
-        // encoding bytes. Both paths reject points outside the
-        // prime-order subgroup (`InvalidPoint`).
-        if bytes.len() == 32 {
-            let mut x_be = [0u8; 32];
-            for i in 0..32 {
-                x_be[i] = bytes[31 - i];
-            }
-            // Rejects x >= p.
-            let x = Fr::from_bytes_be(&x_be).map_err(|_| CurveError::InvalidEncoding)?;
-            let x2 = x.square();
-            let num = Fr::one().add(&x2); // 1 + x²
-            let den = Fr::one().sub(&fe_d().mul(&x2)); // 1 − d·x²
-            let y2 = num.mul(&den.invert().map_err(|_| CurveError::InvalidPoint)?);
-            // Non-square y² (no on-curve point with this x) -> InvalidPoint.
-            let y = sqrt_fr(&y2).ok_or(CurveError::InvalidPoint)?;
-            // Select the root whose point is in the prime subgroup.
-            // (For x = 0 the roots are ±1 and the identity root 1 passes.)
-            let try_root = |y: Fr| {
-                let p = Extended {
-                    x,
-                    y,
-                    z: Fr::one(),
-                    t: x.mul(&y),
-                };
-                if is_in_prime_subgroup(&p) {
-                    Some(p)
-                } else {
-                    None
-                }
-            };
-            if let Some(p) = try_root(y) {
-                return Ok(Self { inner: p });
-            }
-            if let Some(p) = try_root(y.neg()) {
-                return Ok(Self { inner: p });
-            }
-            return Err(CurveError::InvalidPoint);
+        // Compressed form is a canonical little-endian x-coordinate.
+        if let Ok(encoded) = <&[u8; 32]>::try_from(bytes) {
+            let x = Fr::from_bytes_le(encoded).map_err(|_| CurveError::InvalidEncoding)?;
+            return Self::from_x_coordinate(x);
         }
         // Uncompressed format: LE x followed by LE y.
         if bytes.len() == 64 {
@@ -444,7 +351,7 @@ impl CurvePoint for EdwardsBls12Point {
                 z: Fr::one(),
                 t: x.mul(&y),
             };
-            if !is_in_prime_subgroup(&p) {
+            if prime_subgroup_mask(&p) == 0 {
                 return Err(CurveError::InvalidPoint);
             }
             return Ok(Self { inner: p });
@@ -482,5 +389,63 @@ impl CurvePoint for EdwardsBls12Point {
             out[32 + i] = y_be[31 - i];
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod compressed_tests {
+    use super::*;
+
+    #[test]
+    fn compressed_recovery_preserves_generator_and_identity() {
+        let generator = EdwardsBls12Point::generator();
+        let generator_encoding = [
+            0xc5, 0x49, 0xbe, 0x4b, 0x84, 0x82, 0x7e, 0x13, 0xf3, 0x83, 0xdd, 0xa9, 0x33, 0x88,
+            0x60, 0xe7, 0x06, 0x50, 0x90, 0x0d, 0xb8, 0x94, 0xb2, 0x16, 0x07, 0x50, 0x47, 0x02,
+            0xeb, 0x24, 0x68, 0x03,
+        ];
+        let mut encoded = [0; 32];
+        generator.to_bytes_compressed(&mut encoded).unwrap();
+        assert_eq!(encoded, generator_encoding);
+
+        for (expected, encoded) in [
+            (generator, generator_encoding),
+            (EdwardsBls12Point::identity(), [0; 32]),
+        ] {
+            let point = EdwardsBls12Point::from_bytes(&encoded).unwrap();
+            let (x, y) = expected.affine_xy().unwrap();
+            let (decoded_x, decoded_y) = point.affine_xy().unwrap();
+            assert_eq!(decoded_x.ct_eq(&x) & decoded_y.ct_eq(&y), 1);
+            let recovered = EdwardsBls12Point::from_x_coordinate(x).unwrap();
+            let (recovered_x, recovered_y) = recovered.affine_xy().unwrap();
+            assert_eq!(recovered_x.ct_eq(&x) & recovered_y.ct_eq(&y), 1);
+        }
+    }
+
+    #[test]
+    fn compressed_recovery_rejects_invalid_fields_and_points() {
+        assert!(matches!(
+            EdwardsBls12Point::from_bytes(&[0xff; 32]),
+            Err(CurveError::InvalidEncoding)
+        ));
+        assert!(matches!(
+            EdwardsBls12Point::from_bytes(&[0; 31]),
+            Err(CurveError::InvalidLength)
+        ));
+
+        // x=1 has no curve root. At x=9 both roots lie outside the prime subgroup.
+        for invalid in [1, 9] {
+            let x = Fr::from_u64(invalid);
+            let mut bytes = [0; 32];
+            x.to_bytes_le(&mut bytes);
+            assert!(matches!(
+                EdwardsBls12Point::from_bytes(&bytes),
+                Err(CurveError::InvalidPoint)
+            ));
+            assert!(matches!(
+                EdwardsBls12Point::from_x_coordinate(x),
+                Err(CurveError::InvalidPoint)
+            ));
+        }
     }
 }

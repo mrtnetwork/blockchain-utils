@@ -335,6 +335,54 @@ impl Fr {
         self.pow_le(&e)
     }
     /// Branchless exponentiation; `exp` limbs are little-endian.
+    /// Returns the even square root and a validity bit using fixed-schedule Tonelli–Shanks.
+    /// The validity bit is one for squares, including zero. Callers use the root
+    /// only when that bit is set.
+    pub fn sqrt_even(&self) -> (Self, u8) {
+        const TS_S: u32 = 47;
+        const TS_EXP_Q: [u64; 4] = [
+            0xedfda00000021423,
+            0x9a3cb86f6002b354,
+            0xcabd34594aacc168,
+            0x0000000000002556,
+        ];
+        const TS_EXP_Q1H: [u64; 4] = [
+            0x76fed00000010a12,
+            0x4d1e5c37b00159aa,
+            0x655e9a2ca55660b4,
+            0x00000000000012ab,
+        ];
+        const TS_C0_BE: [u8; 32] = [
+            0x0f, 0x4f, 0x58, 0xd6, 0xb3, 0x38, 0xdb, 0x36, 0x48, 0x0b, 0x0d, 0xa0, 0x8d, 0x4f,
+            0xf3, 0x9b, 0xe5, 0xc1, 0xf1, 0xb8, 0x40, 0x59, 0xd4, 0xcd, 0x72, 0x68, 0x69, 0xaa,
+            0xa6, 0x23, 0x87, 0x5c,
+        ];
+
+        let one = Self::one();
+        let mut root = self.pow_le(&TS_EXP_Q1H);
+        let mut t = self.pow_le(&TS_EXP_Q);
+        let mut c = Self::from_bytes_be(&TS_C0_BE).expect("canonical root of unity");
+
+        // At level k, `c` has order 2^(k+1). For nonzero squares, multiplying
+        // by `c²` conditionally lowers the order of `t` below 2^k and the
+        // update to `root` preserves `root² = input * t`.
+        for level in (1..TS_S).rev() {
+            let mut probe = t;
+            for _ in 1..level {
+                probe = probe.square();
+            }
+            let update = probe.ct_eq(&one) ^ 1;
+            root = Self::ct_select(update, &root.mul(&c), &root);
+            c = c.square();
+            t = Self::ct_select(update, &t.mul(&c), &t);
+        }
+
+        let valid = root.square().ct_eq(self);
+        let mut bytes = [0; 32];
+        root.to_bytes_le(&mut bytes);
+        (Self::ct_select(bytes[0] & 1, &root.neg(), &root), valid)
+    }
+
     pub fn pow_le(&self, exp: &[u64; 4]) -> Self {
         // Branchless ladder (public exponent, secret base).
         let mut base = *self;

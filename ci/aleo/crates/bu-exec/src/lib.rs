@@ -67,3 +67,7 @@ pub use transfer::build_transfer_public;
 pub mod package;
 pub use credits_record::CreditsPlaintextRecord;
 pub use package::{authorize_credits, CreditsCall};
+pub mod finalize;
+pub mod transition;
+pub use finalize::FValue;
+pub use transition::{LedgerTransition, TransitionArgument, TransitionFuture, TransitionInput, TransitionOutput};

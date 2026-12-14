@@ -66,22 +66,20 @@ impl CreditsPlaintextRecord {
         Ok((id, generator))
     }
 
-    fn checked_coordinates(&self) -> Result<((Fr, Fr), Fr), ExecError> {
+    pub(super) fn checked_coordinates(&self) -> Result<((Fr, Fr), Fr), ExecError> {
         validate_point(&self.owner)?;
         validate_point(&self.nonce)?;
         Ok((point_coordinates(&self.owner)?, point_x(&self.nonce)?))
     }
 
-    fn commitment_from_coordinates(
+    pub(super) fn commitment_from_coordinates(
         &self,
         owner_x: &Fr,
         nonce_x: &Fr,
         record_view_key: &Fr,
     ) -> Result<Fr, ExecError> {
         let hiding = self.version == CreditsRecordVersion::V1;
-        let amount_bits = literal_prefix_bits(U64_VARIANT, 64)
-            .chain(integer_bits_le(self.microcredits, 64))
-            .collect();
+        let amount_bits = microcredits_bits_le(self.microcredits).collect();
         let mut preimage: Vec<_> = identifier_bits_le(CREDITS_RECORD_PREFIX).collect();
         preimage.extend(record_bits_le(
             field_bits_le(owner_x),
@@ -101,6 +99,10 @@ impl CreditsPlaintextRecord {
         let commitment = bhp512_commit_value(&preimage, &randomizer);
         Ok(Fr::ct_select(u8::from(hiding), &commitment, &digest))
     }
+}
+
+pub(super) fn microcredits_bits_le(value: u64) -> impl Iterator<Item = bool> {
+    literal_prefix_bits(U64_VARIANT, 64).chain(integer_bits_le(value, 64))
 }
 
 pub(crate) fn sk_tag_from_view_key(view_key: &EdwardsBls12Scalar) -> Result<Fr, ExecError> {

@@ -86,6 +86,25 @@ jobs:
         working-directory: ci/aleo/transfer-oracle
         run: cargo +stable run --locked --release
 
+  wire-records:
+    if: ${{ contains(github.event.head_commit.message, '[test-wire]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check credits record and transition encodings
+        working-directory: ci/aleo
+        shell: bash
+        run: |
+          if ! output="$(cargo +stable test --locked --offline -p bu-exec --test credits_wire)"; then
+            printf '%s\n' "$output"
+            exit 1
+          fi
+          printf '%s\n' "$output"
+          grep -qE '^test result: ok\. 4 passed; 0 failed; 0 ignored;' <<< "$output"
+
   mixed-proof:
     if: ${{ contains(github.event.head_commit.message, '[test-mixed-proof]') }}
     runs-on: ubuntu-latest

@@ -1,8 +1,10 @@
 //! Native and circuit representations of the private `credits.aleo/credits` record.
 
+mod ciphertext;
 mod input;
 mod plaintext;
 
+pub use ciphertext::{CreditsRecordCiphertext, CreditsRecordOutputId, OpenedCreditsRecord};
 pub use input::{CCreditsRecordInputId, CreditsRecordInputId};
 pub use plaintext::CreditsPlaintextRecord;
 pub(crate) use plaintext::{point_coordinates, point_x, sk_tag_from_view_key};
