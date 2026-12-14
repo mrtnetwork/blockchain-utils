@@ -1,0 +1,27 @@
+[package]
+name = "aleo-join-package-oracle"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "=1.0.105"
+bu-curves = { path = "../crates/bu-curves", features = ["aleo"] }
+bu-exec = { path = "../crates/bu-exec" }
+bu-varuna = { path = "../crates/bu-varuna", features = ["aleo-prover", "multicore"] }
+parking_lot = "=0.12.5"
+rand = "=0.10.5"
+snarkvm-algorithms = "=4.12.0"
+snarkvm-circuit = "=4.12.0"
+snarkvm-console-account = "=4.12.0"
+snarkvm-console-network = "=4.12.0"
+snarkvm-console-program = "=4.12.0"
+snarkvm-curves = "=4.12.0"
+snarkvm-ledger-block = "=4.12.0"
+snarkvm-parameters = { version = "=4.12.0", features = ["filesystem"] }
+snarkvm-synthesizer-process = "=4.12.0"
+snarkvm-synthesizer-program = "=4.12.0"
+snarkvm-synthesizer-snark = "=4.12.0"
+snarkvm-utilities = "=4.12.0"

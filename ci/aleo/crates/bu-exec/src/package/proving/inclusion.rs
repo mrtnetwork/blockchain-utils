@@ -1,4 +1,4 @@
-//! Mainnet Hiding V3 proving for one transfer with a global V1 record spend.
+//! Mainnet Hiding V3 proving for credits operations with global V1 record spends.
 
 use alloc::vec::Vec;
 use bu_varuna::aleo::api::{
@@ -6,11 +6,13 @@ use bu_varuna::aleo::api::{
     AleoMode, AleoParams, BatchCircuit, BatchInstance,
 };
 use bu_varuna::aleo::codec::{sonic_proof_to_bytes, AleoVerifyingKey};
+use bu_varuna::aleo::r1cs::R1cs;
 
 use crate::builder::{BuiltCircuit, ExecError};
+use crate::cost::CostBreakdown;
 
-use super::super::inclusion::{InclusionWitness, RECORD_SPEND_BATCH_SIZES};
-use super::super::ledger::{constraint, public_assignment, PreparedTransition};
+use super::super::inclusion::InclusionWitness;
+use super::super::ledger::{checked_base_fee, constraint, public_assignment, PreparedTransition};
 use super::{
     check_commitments, checked_verifier, hiding_capacity, proof_seeds, prove_execution_wire,
     prove_fee_wire, Fr, ProofDomains, ProvedPackage, VerifierPin, FEE_PIN,
@@ -33,34 +35,36 @@ pub(in crate::package) const INCLUSION_PIN: VerifierPin = VerifierPin {
 };
 
 pub(in crate::package) struct InclusionProofKeys {
-    transfer: AleoVerifyingKey,
+    main: AleoVerifyingKey,
     inclusion: AleoVerifyingKey,
     fee: AleoVerifyingKey,
 }
 
 impl InclusionProofKeys {
     pub(in crate::package) fn from_verifier_bytes(
-        transfer: &[u8],
+        main: &[u8],
         inclusion_v1: &[u8],
         fee: &[u8],
-        transfer_pin: &VerifierPin,
+        main_pin: &VerifierPin,
     ) -> Result<Self, ExecError> {
-        let transfer = checked_verifier(transfer, transfer_pin)?;
+        let main = checked_verifier(main, main_pin)?;
         let inclusion = checked_verifier(inclusion_v1, &INCLUSION_PIN)?;
         let fee = checked_verifier(fee, &FEE_PIN)?;
-        constraint(transfer.id != inclusion.id && transfer.id != fee.id && inclusion.id != fee.id)?;
+        constraint(main.id != inclusion.id && main.id != fee.id && inclusion.id != fee.id)?;
         Ok(Self {
-            transfer,
+            main,
             inclusion,
             fee,
         })
     }
 }
 
-pub(in crate::package) struct RecordSpendProofPackage {
+pub(in crate::package) struct RecordSpendProofPackage<const N: usize> {
     pub(in crate::package) main: PreparedTransition,
     pub(in crate::package) fee: PreparedTransition,
-    pub(in crate::package) inclusion: InclusionWitness,
+    pub(in crate::package) inclusion: [InclusionWitness; N],
+    pub(in crate::package) batch_sizes: &'static [usize],
+    pub(in crate::package) cost: CostBreakdown,
     pub(in crate::package) execution_wire: Vec<u8>,
     pub(in crate::package) transaction_id: Fr,
 }
@@ -74,8 +78,8 @@ pub(in crate::package) fn required_g1_powers(
         .max(INCLUDED_G1_POWERS))
 }
 
-pub(in crate::package) fn prove_record_spend(
-    package: RecordSpendProofPackage,
+pub(in crate::package) fn prove_record_spend<const N: usize>(
+    package: RecordSpendProofPackage<N>,
     params: &AleoParams,
     keys: &InclusionProofKeys,
     root_entropy: &[u8; 32],
@@ -91,20 +95,22 @@ pub(in crate::package) fn prove_record_spend(
     if params.powers_g1.len() < required_g1_powers(&package.main, &package.fee)? {
         return Err(ExecError::InvalidLength);
     }
-    let inclusion = package.inclusion.synthesize()?;
-    constraint(hiding_capacity(&inclusion)? == INCLUDED_G1_POWERS)?;
-    let root = package.inclusion.global_root();
-    drop(package.inclusion);
+    let unproved_len =
+        u64::try_from(package.execution_wire.len()).map_err(|_| ExecError::Overflow)?;
+    constraint(
+        checked_base_fee(unproved_len, package.batch_sizes, package.cost.finalize)? == package.cost,
+    )?;
+    let (root, inclusion_system, inclusion_instances) = inclusion_batch(package.inclusion)?;
+    let (main_system, main_instance) = batch_parts(package.main.circuit)?;
     let mut ordered = [
-        (&keys.transfer, package.main.circuit),
-        (&keys.inclusion, inclusion),
+        (&keys.main, main_system, alloc::vec![main_instance]),
+        (&keys.inclusion, inclusion_system, inclusion_instances),
     ];
-    ordered.sort_by_key(|(vk, _)| vk.id);
-    let [(first_vk, first), (second_vk, second)] = ordered;
-    constraint(first_vk.id != second_vk.id)?;
-
-    let (first_system, first_instance) = batch_parts(first)?;
-    let (second_system, second_instance) = batch_parts(second)?;
+    ordered.sort_by_key(|(vk, _, _)| vk.id);
+    let [(first_vk, first_system, first_instances), (second_vk, second_system, second_instances)] =
+        ordered;
+    let batch_sizes = [first_instances.len(), second_instances.len()];
+    constraint(batch_sizes == package.batch_sizes)?;
     let systems = [first_system, second_system];
     let execution_key = prepare_batch_proving_key(params, AleoMode::Hiding, &systems)
         .map_err(|_| ExecError::InvalidLength)?;
@@ -119,14 +125,17 @@ pub(in crate::package) fn prove_record_spend(
     }
     check_commitments(fee_key.index_commitments(), &keys.fee)?;
 
-    let execution_circuits: Vec<_> = systems
-        .into_iter()
-        .zip([first_instance, second_instance])
-        .map(|(r1cs, instance)| BatchCircuit {
-            r1cs,
-            instances: alloc::vec![instance],
-        })
-        .collect();
+    let [first_system, second_system] = systems;
+    let execution_circuits = [
+        BatchCircuit {
+            r1cs: first_system,
+            instances: first_instances,
+        },
+        BatchCircuit {
+            r1cs: second_system,
+            instances: second_instances,
+        },
+    ];
     let execution_proof = prove_batch_with_keys(
         &execution_key,
         &execution_circuits,
@@ -149,11 +158,8 @@ pub(in crate::package) fn prove_record_spend(
     let execution_proof =
         sonic_proof_to_bytes(&execution_proof.proof, true).map_err(|_| ExecError::Parse)?;
     let fee_proof = sonic_proof_to_bytes(&fee_proof.proof, true).map_err(|_| ExecError::Parse)?;
-    let execution_wire = prove_execution_wire(
-        package.execution_wire,
-        &execution_proof,
-        RECORD_SPEND_BATCH_SIZES,
-    )?;
+    let execution_wire =
+        prove_execution_wire(package.execution_wire, &execution_proof, &batch_sizes)?;
     let fee_wire = prove_fee_wire(&package.fee.wire, &root, &fee_proof)?;
     Ok(ProvedPackage::new(
         package.transaction_id,
@@ -162,9 +168,29 @@ pub(in crate::package) fn prove_record_spend(
     ))
 }
 
+pub(in crate::package) fn inclusion_batch<const N: usize>(
+    witnesses: [InclusionWitness; N],
+) -> Result<(Fr, R1cs, Vec<BatchInstance>), ExecError> {
+    let mut witnesses = witnesses.into_iter();
+    let first = witnesses.next().ok_or(ExecError::InvalidLength)?;
+    let root = first.global_root();
+    let circuit = first.synthesize()?;
+    constraint(hiding_capacity(&circuit)? == INCLUDED_G1_POWERS)?;
+    let (system, first_instance) = batch_parts(circuit)?;
+    let mut instances = Vec::with_capacity(N);
+    instances.push(first_instance);
+    for witness in witnesses {
+        constraint(witness.global_root().ct_eq(&root) == 1)?;
+        let (next_system, instance) = batch_parts(witness.synthesize()?)?;
+        constraint(system.structurally_eq(&next_system))?;
+        instances.push(instance);
+    }
+    Ok((root, system, instances))
+}
+
 pub(in crate::package) fn batch_parts(
     circuit: BuiltCircuit,
-) -> Result<(bu_varuna::aleo::r1cs::R1cs, BatchInstance), ExecError> {
+) -> Result<(R1cs, BatchInstance), ExecError> {
     let public = public_assignment(&circuit)?;
     constraint(public[0].ct_eq(&Fr::one()) == 1)?;
     let publics = public[1..].to_vec();

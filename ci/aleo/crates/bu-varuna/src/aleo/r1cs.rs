@@ -95,6 +95,34 @@ pub struct R1cs {
 }
 
 impl R1cs {
+    /// Compare dimensions and ordered rows, including each term's index and coefficient.
+    pub fn structurally_eq(&self, other: &Self) -> bool {
+        if self.num_public != other.num_public
+            || self.num_variables != other.num_variables
+            || self.constraints.len() != other.constraints.len()
+        {
+            return false;
+        }
+        for (left, right) in self.constraints.iter().zip(&other.constraints) {
+            for (left, right) in [&left.a, &left.b, &left.c]
+                .into_iter()
+                .zip([&right.a, &right.b, &right.c])
+            {
+                if left.terms.len() != right.terms.len() {
+                    return false;
+                }
+                for ((left_index, left_value), (right_index, right_value)) in
+                    left.terms.iter().zip(&right.terms)
+                {
+                    if left_index != right_index || left_value.ct_eq(right_value) == 0 {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
 
 
 

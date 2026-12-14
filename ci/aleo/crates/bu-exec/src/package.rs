@@ -9,12 +9,17 @@ use crate::request::{CInputValue, RequestInputs};
 
 mod authorization;
 mod inclusion;
+mod join;
 mod ledger;
 mod private_to_public;
 mod proving;
 mod public_to_private;
 mod transfer_private;
 
+pub use join::{
+    prepare_join, prove_join, JoinPackageInputs, MainnetJoinProofKeys, PreparedJoinPackage,
+    ProvedJoinPackage,
+};
 pub use private_to_public::{
     prepare_private_to_public, prove_private_to_public, MainnetPrivateToPublicProofKeys,
     PreparedPrivateToPublicPackage, PrivateToPublicPackageInputs, ProvedPrivateToPublicPackage,

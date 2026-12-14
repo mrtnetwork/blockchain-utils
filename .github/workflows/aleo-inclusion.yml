@@ -164,3 +164,19 @@ jobs:
           set -o pipefail
           cargo +stable run --release --locked | tee package-proof.log
           grep -Fx 'Mainnet private transfer execution and fee proofs verified' package-proof.log
+
+  join-proof:
+    if: ${{ contains(github.event.head_commit.message, '[test-join-proof]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify the synthetic Mainnet join package with snarkVM
+        working-directory: ci/aleo/join-proof
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo +stable run --release --locked | tee package-proof.log
+          grep -Fx 'Mainnet join execution and fee proofs verified' package-proof.log

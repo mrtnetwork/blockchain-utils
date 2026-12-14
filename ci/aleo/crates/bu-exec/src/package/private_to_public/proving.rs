@@ -3,6 +3,7 @@
 use alloc::vec::Vec;
 use bu_varuna::aleo::api::AleoParams;
 
+use super::super::inclusion::RECORD_SPEND_BATCH_SIZES;
 use super::super::proving::{
     inclusion::{
         prove_record_spend, required_g1_powers, InclusionProofKeys, RecordSpendProofPackage,
@@ -92,7 +93,9 @@ pub fn prove_private_to_public(
         RecordSpendProofPackage {
             main: package.main,
             fee: package.fee,
-            inclusion: package.inclusion,
+            inclusion: [package.inclusion],
+            batch_sizes: RECORD_SPEND_BATCH_SIZES,
+            cost: package.cost,
             execution_wire: package.execution_wire,
             transaction_id: package.transaction_id,
         },

@@ -1589,30 +1589,6 @@ fn padded_inputs_for(publics: &[Fr], input_size: usize) -> Vec<Fr> {
 
 
 
-fn r1cs_structurally_eq(a: &R1cs, b: &R1cs) -> bool {
-    if a.num_public != b.num_public
-        || a.num_variables != b.num_variables
-        || a.constraints.len() != b.constraints.len()
-    {
-        return false;
-    }
-    for (ca, cb) in a.constraints.iter().zip(b.constraints.iter()) {
-        for (la, lb) in [&ca.a, &ca.b, &ca.c]
-            .iter()
-            .zip([&cb.a, &cb.b, &cb.c].iter())
-        {
-            if la.terms.len() != lb.terms.len() {
-                return false;
-            }
-            for ((ia, fa), (ib, fb)) in la.terms.iter().zip(lb.terms.iter()) {
-                if ia != ib || fa.ct_eq(fb) == 0 {
-                    return false;
-                }
-            }
-        }
-    }
-    true
-}
 
 
 
@@ -2035,7 +2011,7 @@ pub fn prove_batch_with_keys(
         return Err(AleoError::InvalidLength);
     }
     for (circuit, prepared) in circuits.iter().zip(key.keys.iter()) {
-        if !r1cs_structurally_eq(&circuit.r1cs, &prepared.r1cs) {
+        if !circuit.r1cs.structurally_eq(&prepared.r1cs) {
             return Err(AleoError::InvalidLength);
         }
     }
@@ -2136,7 +2112,7 @@ pub fn verify_batch_with_key(
         return Err(AleoError::InvalidLength);
     }
     for (view, prepared) in circuits.iter().zip(key.keys.iter()) {
-        if !r1cs_structurally_eq(&view.r1cs, &prepared.r1cs) {
+        if !view.r1cs.structurally_eq(&prepared.r1cs) {
             return Err(AleoError::InvalidLength);
         }
     }

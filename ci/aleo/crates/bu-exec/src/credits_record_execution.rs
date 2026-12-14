@@ -11,6 +11,7 @@ use crate::response::{response_credits_record_id, response_two_credits_record_id
 use crate::values::CU64;
 
 const SPLIT_FEE: u64 = 10_000;
+pub(crate) const JOIN_RECORD_REGISTER: u64 = 3;
 
 /// The request and record outputs of a credits operation.
 pub struct CreditsRecordCircuit<const N: usize> {
@@ -109,9 +110,15 @@ pub fn build_join(
     };
 
     let amount = first.microcredits().add_checked(b, second.microcredits())?;
-    let record = CCreditsRecord::cast(b, first.owner().clone(), amount, &request.tvk, 3)?;
+    let record = CCreditsRecord::cast(
+        b,
+        first.owner().clone(),
+        amount,
+        &request.tvk,
+        JOIN_RECORD_REGISTER,
+    )?;
     let response_start = b.num_constraints();
-    let id = response_credits_record_id(b, &request, &record, 3)?;
+    let id = response_credits_record_id(b, &request, &record, JOIN_RECORD_REGISTER)?;
 
     Ok(CreditsRecordCircuit {
         request,
