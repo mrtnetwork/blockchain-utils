@@ -12,7 +12,7 @@ use bu_varuna::aleo::kzg::Commitment;
 
 use crate::builder::{BuiltCircuit, ExecError};
 
-use super::ledger::{constraint, expected_proved_execution_size};
+use super::ledger::{constraint, execute_transaction_wire, expected_proved_execution_size};
 
 const OFFICIAL_VERIFIER_BYTES: usize = 673;
 
@@ -85,23 +85,11 @@ impl ProvedPackage {
 
     /// Serialize the ledger Execute transaction with the proved execution and fee.
     pub(super) fn transaction_wire(&self) -> Result<Vec<u8>, ExecError> {
-        let mut id = [0; 32];
-        self.transaction_id.to_bytes_le(&mut id);
-        let size = self
-            .execution_wire
-            .len()
-            .checked_add(self.fee_wire.len())
-            .and_then(|len| len.checked_add(id.len() + 3))
-            .ok_or(ExecError::Overflow)?;
-        let mut wire = Vec::new();
-        wire.try_reserve_exact(size)
-            .map_err(|_| ExecError::Overflow)?;
-        wire.extend_from_slice(&[1, 1]); // Transaction version and Execute variant.
-        wire.extend_from_slice(&id);
-        wire.extend_from_slice(&self.execution_wire);
-        wire.push(1); // Present fee.
-        wire.extend_from_slice(&self.fee_wire);
-        Ok(wire)
+        execute_transaction_wire(
+            &self.transaction_id,
+            &self.execution_wire,
+            Some(&self.fee_wire),
+        )
     }
 }
 
@@ -135,16 +123,25 @@ pub(super) fn proof_seeds(
     execution_tcm: &Fr,
     fee_tcm: &Fr,
 ) -> Result<(ProofSeed, ProofSeed), ExecError> {
+    let execution = proof_seed(version, root_entropy, domains.execution, execution_tcm)?;
+    let fee = derive_seed(root_entropy, domains.fee, fee_tcm)?;
+    constraint(ct_eq(&execution.0, &fee.0) == 0)?;
+    Ok((execution, fee))
+}
+
+pub(super) fn proof_seed(
+    version: AleoVersion,
+    root_entropy: &[u8; 32],
+    domain: &[u8],
+    tcm: &Fr,
+) -> Result<ProofSeed, ExecError> {
     if version != AleoVersion::V3 {
         return Err(ExecError::Unsupported);
     }
     if ct_is_zero_slice(root_entropy) == 1 {
         return Err(ExecError::InvalidLength);
     }
-    let execution = derive_seed(root_entropy, domains.execution, execution_tcm)?;
-    let fee = derive_seed(root_entropy, domains.fee, fee_tcm)?;
-    constraint(ct_eq(&execution.0, &fee.0) == 0)?;
-    Ok((execution, fee))
+    derive_seed(root_entropy, domain, tcm)
 }
 
 fn derive_seed(root_entropy: &[u8; 32], label: &[u8], tcm: &Fr) -> Result<ProofSeed, ExecError> {

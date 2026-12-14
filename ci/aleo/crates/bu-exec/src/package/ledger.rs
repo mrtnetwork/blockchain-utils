@@ -276,6 +276,32 @@ pub(super) fn execution_wire(main_wire: &[u8], root: &Fr) -> Result<Vec<u8>, Exe
     Ok(wire)
 }
 
+pub(super) fn execute_transaction_wire(
+    transaction_id: &Fr,
+    execution: &[u8],
+    fee: Option<&[u8]>,
+) -> Result<Vec<u8>, ExecError> {
+    const VERSION_AND_VARIANT: [u8; 2] = [1, 1];
+    let mut id = [0; 32];
+    transaction_id.to_bytes_le(&mut id);
+    let size = execution
+        .len()
+        .checked_add(fee.map_or(0, <[u8]>::len))
+        .and_then(|len| len.checked_add(VERSION_AND_VARIANT.len() + id.len() + 1))
+        .ok_or(ExecError::Overflow)?;
+    let mut wire = Vec::new();
+    wire.try_reserve_exact(size)
+        .map_err(|_| ExecError::Overflow)?;
+    wire.extend_from_slice(&VERSION_AND_VARIANT);
+    wire.extend_from_slice(&id);
+    wire.extend_from_slice(execution);
+    wire.push(u8::from(fee.is_some()));
+    if let Some(fee) = fee {
+        wire.extend_from_slice(fee);
+    }
+    Ok(wire)
+}
+
 pub(super) fn expected_proved_execution_size(
     unproved_size: u64,
     batch_sizes: &[usize],

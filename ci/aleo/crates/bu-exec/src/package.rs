@@ -14,6 +14,7 @@ mod ledger;
 mod private_to_public;
 mod proving;
 mod public_to_private;
+mod split;
 mod transfer_private;
 
 pub use join::{
@@ -30,6 +31,10 @@ pub use public_to_private::{
 };
 pub use authorization::{authorize, authorize_credits, authorize_with_r, AuthorizedTransition, CreditsCall};
 
+pub use split::{
+    prepare_split, prove_split, MainnetSplitProofKeys, PreparedSplitPackage, ProvedSplitPackage,
+    SplitPackageInputs,
+};
 pub use transfer_private::{
     prepare_transfer_private, prove_transfer_private, MainnetTransferPrivateProofKeys,
     PreparedTransferPrivatePackage, ProvedTransferPrivatePackage, TransferPrivatePackageInputs,

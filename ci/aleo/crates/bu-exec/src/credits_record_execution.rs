@@ -10,7 +10,9 @@ use crate::request::{
 use crate::response::{response_credits_record_id, response_two_credits_record_ids};
 use crate::values::CU64;
 
-const SPLIT_FEE: u64 = 10_000;
+pub(crate) const SPLIT_FEE: u64 = 10_000;
+pub(crate) const SPLIT_FIRST_REGISTER: u64 = 4;
+pub(crate) const SPLIT_CHANGE_REGISTER: u64 = 5;
 pub(crate) const JOIN_RECORD_REGISTER: u64 = 3;
 
 /// The request and record outputs of a credits operation.
@@ -154,10 +156,26 @@ pub fn build_split(
     };
 
     let change = split_change(b, input.microcredits(), amount)?;
-    let first = CCreditsRecord::cast(b, input.owner().clone(), amount.clone(), &request.tvk, 4)?;
-    let second = CCreditsRecord::cast(b, input.owner().clone(), change, &request.tvk, 5)?;
+    let first = CCreditsRecord::cast(
+        b,
+        input.owner().clone(),
+        amount.clone(),
+        &request.tvk,
+        SPLIT_FIRST_REGISTER,
+    )?;
+    let second = CCreditsRecord::cast(
+        b,
+        input.owner().clone(),
+        change,
+        &request.tvk,
+        SPLIT_CHANGE_REGISTER,
+    )?;
     let response_start = b.num_constraints();
-    let output_ids = response_two_credits_record_ids(b, &request, [(&first, 4), (&second, 5)])?;
+    let output_ids = response_two_credits_record_ids(
+        b,
+        &request,
+        [(&first, SPLIT_FIRST_REGISTER), (&second, SPLIT_CHANGE_REGISTER)],
+    )?;
 
     Ok(CreditsRecordCircuit {
         request,

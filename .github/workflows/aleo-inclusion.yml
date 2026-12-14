@@ -180,3 +180,19 @@ jobs:
           set -o pipefail
           cargo +stable run --release --locked | tee package-proof.log
           grep -Fx 'Mainnet join execution and fee proofs verified' package-proof.log
+
+  split-proof:
+    if: ${{ contains(github.event.head_commit.message, '[test-split-proof]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify the Mainnet sole-split execution proof and canonical transaction
+        working-directory: ci/aleo/split-proof
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo +stable run --release --locked | tee package-proof.log
+          grep -Fx 'Mainnet sole-split execution proof and fee-absent transaction verified' package-proof.log
