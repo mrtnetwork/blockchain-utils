@@ -8,7 +8,8 @@
 //! mirroring snarkVM's async execution, which is constraint
 //! free). The asserts compute the typed equality/inequality
 //! boolean and enforce it equal to 1. Result-producing comparisons also
-//! accept scalar and group registers. `not`, `and`, `or`, and `xor` support
+//! accept scalar and group registers. The ordering operators `lt`, `lte`, `gt`,
+//! and `gte` compare `U64` operands. `not`, `and`, `or`, and `xor` support
 //! Booleans and `U64`. `nand` and `nor` take Booleans. A Boolean can be cast to a field.
 
 use alloc::string::ToString;
@@ -151,6 +152,36 @@ fn execute_assert(
     let result = compare_operands(b, regs, instr, caller, signer)?;
     let one = b.one();
     b.enforce_equal(&result.to_field(), &one)
+}
+
+fn order_operands(
+    b: &mut Builder,
+    regs: &[Option<CValue>],
+    instr: &Instruction,
+    caller: &CAddress,
+    signer: &CAddress,
+) -> Result<CBool, ExecError> {
+    let [first, second] = instr.operands.as_slice() else {
+        return Err(ExecError::Unsupported);
+    };
+    let first = resolve_operand(regs, first, caller, signer)?;
+    let second = resolve_operand(regs, second, caller, signer)?;
+    if first.plaintext_type() != Some("u64") || second.plaintext_type() != Some("u64") {
+        return Err(ExecError::Unsupported);
+    }
+    let (CValue::U64(first), CValue::U64(second)) = (first.load(b)?, second.load(b)?) else {
+        return Err(ExecError::Unsupported);
+    };
+    let less = match instr.opcode.as_str() {
+        "lt" | "gte" => first.is_less_than(b, &second)?,
+        "gt" | "lte" => second.is_less_than(b, &first)?,
+        _ => return Err(ExecError::Unsupported),
+    };
+    Ok(if matches!(instr.opcode.as_str(), "lte" | "gte") {
+        less.not()
+    } else {
+        less
+    })
 }
 
 fn execute_arithmetic(
@@ -480,6 +511,10 @@ pub fn execute_function_body(
             "is.eq" | "is.neq" => {
                 check_destination(instr, next)?;
                 CValue::Bool(compare_operands(b, regs, instr, caller, signer)?)
+            }
+            "lt" | "lte" | "gt" | "gte" => {
+                check_destination(instr, next)?;
+                CValue::Bool(order_operands(b, regs, instr, caller, signer)?)
             }
             "add" | "sub" => {
                 check_destination(instr, next)?;

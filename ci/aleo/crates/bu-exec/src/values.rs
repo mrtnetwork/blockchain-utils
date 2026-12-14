@@ -783,6 +783,24 @@ impl CU64 {
         Ok(self.is_equal(b, other)?.not())
     }
 
+    pub(crate) fn is_less_than(&self, b: &mut Builder, other: &Self) -> Result<CBool, ExecError> {
+        if self.is_constant() && other.is_constant() {
+            return Ok(b.const_bool(self.value() < other.value()));
+        }
+
+        // The high bit of 2^64 + self - other is set exactly when self >= other.
+        let biased_difference = b
+            .constant(Fr::from_u64(u64::MAX))
+            .add(&self.to_field(b))
+            .sub(&other.to_field(b))
+            .add(&b.one());
+        let carry = b
+            .field_to_lower_bits_le(&biased_difference, 65)?
+            .pop()
+            .ok_or(ExecError::InvalidLength)?;
+        Ok(carry.not())
+    }
+
 
 
 
