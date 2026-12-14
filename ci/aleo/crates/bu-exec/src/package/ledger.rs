@@ -28,7 +28,9 @@ use crate::transition::{
     LedgerTransition, TransitionArgument, TransitionFuture, TransitionInput, TransitionOutput,
 };
 
-use super::{authorize_with_r, program_parent_point, request_inputs};
+use super::{
+    authorization::encrypt_private_input, authorize_with_r, program_parent_point, request_inputs,
+};
 
 pub(super) const PROGRAM_ID: &str = "credits.aleo";
 const FEE_FUNCTION: &str = "fee_public";
@@ -38,6 +40,18 @@ pub(super) struct PreparedTransition {
     pub(super) id: Fr,
     pub(super) tcm: Fr,
     pub(super) circuit: BuiltCircuit,
+}
+
+pub(super) fn checked_private_input_ciphertext(
+    authorization: &RequestAuthorization,
+    value: &CInputValue,
+    index: u16,
+    expected_id: &Fr,
+) -> Result<Vec<Fr>, ExecError> {
+    let (fields, id) =
+        encrypt_private_input(&authorization.function_id, value, &authorization.tvk, index)?;
+    constraint(id.ct_eq(expected_id) == 1)?;
+    Ok(fields)
 }
 
 pub(super) fn prepare_v1_record_output(

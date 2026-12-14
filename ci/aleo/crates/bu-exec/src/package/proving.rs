@@ -1,5 +1,7 @@
 //! Verifier, entropy, and ledger framing for proved Mainnet credits packages.
 
+pub(super) mod inclusion;
+
 use alloc::vec::Vec;
 use bu_core::ct::{ct_eq, ct_is_zero_slice, ct_zeroize};
 use bu_core::hash::{hmac_sha256, sha256};
@@ -33,7 +35,10 @@ pub(super) const FEE_PIN: VerifierPin = VerifierPin {
     ],
 };
 
-pub(super) fn checked_verifier(bytes: &[u8], pin: &VerifierPin) -> Result<AleoVerifyingKey, ExecError> {
+pub(super) fn checked_verifier(
+    bytes: &[u8],
+    pin: &VerifierPin,
+) -> Result<AleoVerifyingKey, ExecError> {
     if bytes.len() != OFFICIAL_VERIFIER_BYTES {
         return Err(ExecError::InvalidLength);
     }
@@ -181,7 +186,11 @@ pub(super) fn prove_execution_wire(
     Ok(wire)
 }
 
-pub(super) fn prove_fee_wire(transition: &[u8], root: &Fr, proof: &[u8]) -> Result<Vec<u8>, ExecError> {
+pub(super) fn prove_fee_wire(
+    transition: &[u8],
+    root: &Fr,
+    proof: &[u8],
+) -> Result<Vec<u8>, ExecError> {
     let mut root_bytes = [0; 32];
     root.to_bytes_le(&mut root_bytes);
     let header_len = transition

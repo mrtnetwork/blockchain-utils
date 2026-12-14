@@ -148,3 +148,19 @@ jobs:
           set -o pipefail
           cargo +stable run --release --locked | tee package-proof.log
           grep -Fx 'Mainnet public-to-private execution and fee proofs verified' package-proof.log
+
+  transfer-private-proof:
+    if: ${{ contains(github.event.head_commit.message, '[test-transfer-private-proof]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify the synthetic Mainnet private transfer package with snarkVM
+        working-directory: ci/aleo/transfer-private-proof
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo +stable run --release --locked | tee package-proof.log
+          grep -Fx 'Mainnet private transfer execution and fee proofs verified' package-proof.log

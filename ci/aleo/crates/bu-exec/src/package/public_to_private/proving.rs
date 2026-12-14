@@ -128,8 +128,11 @@ pub fn prove_public_to_private(
     let execution_proof =
         sonic_proof_to_bytes(&execution_proof.proof, true).map_err(|_| ExecError::Parse)?;
     let fee_proof = sonic_proof_to_bytes(&fee_proof.proof, true).map_err(|_| ExecError::Parse)?;
-    let execution_wire =
-        prove_execution_wire(package.execution_wire, &execution_proof, EXECUTION_BATCH_SIZES)?;
+    let execution_wire = prove_execution_wire(
+        package.execution_wire,
+        &execution_proof,
+        EXECUTION_BATCH_SIZES,
+    )?;
     let fee_wire = prove_fee_wire(&package.fee.wire, &package.global_state_root, &fee_proof)?;
     Ok(ProvedPublicToPrivatePackage(ProvedPackage::new(
         package.transaction_id,

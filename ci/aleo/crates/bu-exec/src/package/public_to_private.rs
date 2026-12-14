@@ -23,12 +23,11 @@ use crate::transfer_public_to_private::{build_transfer_public_to_private, RECORD
 use crate::transition::{TransitionArgument, TransitionFuture, TransitionInput, TransitionOutput};
 
 use super::{
-    authorization::{
-        authorize_credits_with_r, distinct_request_randomizers, encrypt_private_input,
-    },
+    authorization::{authorize_credits_with_r, distinct_request_randomizers},
     ledger::{
-        check_future, checked_base_fee, constraint, execution_wire, finish_transition, prepare_fee,
-        prepare_v1_record_output, public_assignment, same_point, PreparedTransition, PROGRAM_ID,
+        check_future, checked_base_fee, checked_private_input_ciphertext, constraint,
+        execution_wire, finish_transition, prepare_fee, prepare_v1_record_output,
+        public_assignment, same_point, PreparedTransition, PROGRAM_ID,
     },
     CreditsCall,
 };
@@ -173,13 +172,8 @@ fn prepare_main(
         return Err(ExecError::InvalidLength);
     };
     constraint(same_point(recipient, &inputs.recipient)? && *amount == inputs.amount)?;
-    let (recipient_ciphertext, ciphertext_hash) = encrypt_private_input(
-        &authorization.function_id,
-        recipient_value,
-        &authorization.tvk,
-        0,
-    )?;
-    constraint(ciphertext_hash.ct_eq(recipient_id) == 1)?;
+    let recipient_ciphertext =
+        checked_private_input_ciphertext(authorization, recipient_value, 0, recipient_id)?;
 
     let mut builder = Builder::new();
     let circuit = build_transfer_public_to_private(&mut builder, &request)?;
@@ -213,7 +207,7 @@ fn prepare_main(
     let response_fields = [record_id.commitment, record_id.checksum, sender, future_id];
     let ledger_inputs = [
         TransitionInput::Private {
-            ciphertext_hash,
+            ciphertext_hash: *recipient_id,
             ciphertext: Some(&recipient_ciphertext),
         },
         TransitionInput::Public {

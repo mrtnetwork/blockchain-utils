@@ -8,10 +8,12 @@ use crate::poseidon::domain_fr_from_bytes;
 use crate::request::{CInputValue, RequestInputs};
 
 mod authorization;
+mod inclusion;
 mod ledger;
 mod private_to_public;
 mod proving;
 mod public_to_private;
+mod transfer_private;
 
 pub use private_to_public::{
     prepare_private_to_public, prove_private_to_public, MainnetPrivateToPublicProofKeys,
@@ -22,6 +24,11 @@ pub use public_to_private::{
     PreparedPublicToPrivatePackage, ProvedPublicToPrivatePackage, PublicToPrivatePackageInputs,
 };
 pub use authorization::{authorize, authorize_credits, authorize_with_r, AuthorizedTransition, CreditsCall};
+
+pub use transfer_private::{
+    prepare_transfer_private, prove_transfer_private, MainnetTransferPrivateProofKeys,
+    PreparedTransferPrivatePackage, ProvedTransferPrivatePackage, TransferPrivatePackageInputs,
+};
 
 /// The program address point (`ProgramID::to_address`):
 /// `HashToGroup_PSD4(name || network)`, i.e. the sum of the two

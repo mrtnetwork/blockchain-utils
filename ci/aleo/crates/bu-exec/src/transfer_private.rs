@@ -9,8 +9,8 @@ use crate::request::{
 use crate::response::response_two_credits_record_ids;
 
 const FUNCTION_NAME: &str = "transfer_private";
-const RECIPIENT_REGISTER: u64 = 4;
-const CHANGE_REGISTER: u64 = 5;
+pub(crate) const RECIPIENT_REGISTER: u64 = 4;
+pub(crate) const CHANGE_REGISTER: u64 = 5;
 
 /// The request and two records produced by a private transfer.
 pub struct TransferPrivateCircuit {

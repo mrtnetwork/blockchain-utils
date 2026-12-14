@@ -15,12 +15,10 @@ use bu_varuna::keys::aleo::AleoPrivateKey;
 
 use crate::builder::{Builder, BuiltCircuit, ExecError};
 use crate::cost::{finalize_cost_v3, CostBreakdown};
-use crate::credits_record::{CreditsPlaintextRecord, CreditsRecordInputId};
+use crate::credits_record::CreditsPlaintextRecord;
 use crate::finalize::FValue;
 use crate::ids::{execution_id, transaction_id};
-use crate::inclusion::{build_inclusion_v1, InclusionV1Inputs};
 use crate::program::Program;
-use crate::record_circuit::serial_number_from_gamma_value;
 use crate::request::{CInputValue, CreditsRequestInput};
 use crate::state_path::StatePathValue;
 use crate::transfer_private_to_public::{build_transfer_private_to_public, CHANGE_REGISTER};
@@ -28,19 +26,15 @@ use crate::transition::{TransitionArgument, TransitionFuture, TransitionInput, T
 
 use super::{
     authorization::{authorize_credits_with_r, distinct_request_randomizers},
+    inclusion::{InclusionWitness, RECORD_SPEND_BATCH_SIZES},
     ledger::{
-        check_assignment, check_future, checked_base_fee, constraint, execution_wire,
-        finish_transition, prepare_fee, prepare_v1_record_output, public_assignment, same_point,
-        PreparedTransition, PROGRAM_ID,
+        check_future, checked_base_fee, constraint, execution_wire, finish_transition, prepare_fee,
+        prepare_v1_record_output, public_assignment, same_point, PreparedTransition, PROGRAM_ID,
     },
     CreditsCall,
 };
 
 const MAIN_FUNCTION: &str = "transfer_private_to_public";
-const EXECUTION_BATCH_SIZES: &[usize] = &[1, 1];
-
-/// Mainnet V1 uses the V8 upgrade height plus one.
-pub const MAINNET_V1_INCLUSION_HEIGHT: u32 = 9_430_001;
 
 /// Inputs to the Mainnet package. Obtain the expected root independently of the path.
 pub struct PrivateToPublicPackageInputs<'a> {
@@ -121,67 +115,6 @@ impl PreparedPrivateToPublicPackage {
     pub(crate) fn fee_circuit(&self) -> &BuiltCircuit {
         &self.fee.circuit
     }
-
-    /// The in-crate prover synthesizes this witness on demand.
-    pub(crate) fn inclusion_circuit(&self) -> Result<BuiltCircuit, ExecError> {
-        let witness = &self.inclusion;
-        let built = build_inclusion_v1(&InclusionV1Inputs {
-            state_path: &witness.path,
-            commitment: witness.commitment,
-            gamma: witness.gamma,
-            serial_number: witness.serial_number,
-            is_record_block_height_reached: true,
-            upgrade_block_height: MAINNET_V1_INCLUSION_HEIGHT,
-            local_state_root: witness.local_root,
-            is_global: true,
-        })?;
-        check_assignment(&built, &witness.public_inputs())?;
-        Ok(built)
-    }
-}
-
-struct InclusionWitness {
-    path: StatePathValue,
-    commitment: Fr,
-    gamma: EdwardsBls12Point,
-    serial_number: Fr,
-    local_root: Fr,
-}
-
-impl InclusionWitness {
-    fn new(
-        inputs: &PrivateToPublicPackageInputs<'_>,
-        record_id: &CreditsRecordInputId,
-    ) -> Result<Self, ExecError> {
-        inputs
-            .state_path
-            .verify_global_record(&inputs.expected_global_state_root, &record_id.commitment)?;
-        let serial = serial_number_from_gamma_value(&record_id.gamma, &record_id.commitment)?;
-        constraint(serial.ct_eq(&record_id.serial_number) == 1)?;
-        let record_height = u32::try_from(inputs.state_path.block_path.leaf_index)
-            .map_err(|_| ExecError::InvalidLength)?;
-        // The supported credits call spends an existing record through the
-        // non-upgrade V1 route and must meet the reference height predicate.
-        constraint(record_height >= MAINNET_V1_INCLUSION_HEIGHT)?;
-        Ok(Self {
-            path: inputs.state_path.clone(),
-            commitment: record_id.commitment,
-            gamma: record_id.gamma,
-            serial_number: record_id.serial_number,
-            local_root: execution_id(&[]),
-        })
-    }
-
-    fn public_inputs(&self) -> [Fr; 6] {
-        [
-            Fr::one(),
-            self.path.global_state_root,
-            self.local_root,
-            self.serial_number,
-            Fr::one(),
-            Fr::from_u64(u64::from(MAINNET_V1_INCLUSION_HEIGHT)),
-        ]
-    }
 }
 
 /// Checks both transition assignments and the global inclusion path. Computes
@@ -204,7 +137,7 @@ pub fn prepare_private_to_public(
     let size = u64::try_from(execution_wire.len()).map_err(|_| ExecError::Overflow)?;
     let cost = checked_base_fee(
         size,
-        EXECUTION_BATCH_SIZES,
+        RECORD_SPEND_BATCH_SIZES,
         finalize_cost_v3(program, MAIN_FUNCTION)?,
     )?;
     let fee = prepare_fee(
@@ -251,7 +184,11 @@ fn prepare_main(
         return Err(ExecError::InvalidLength);
     };
     constraint(same_point(recipient, &inputs.recipient)? && *amount == inputs.amount)?;
-    let inclusion = InclusionWitness::new(inputs, &record.id)?;
+    let inclusion = InclusionWitness::new(
+        inputs.state_path,
+        &inputs.expected_global_state_root,
+        &record.id,
+    )?;
     let mut builder = Builder::new();
     let circuit = build_transfer_private_to_public(&mut builder, &request)?;
 
