@@ -39,6 +39,17 @@ jobs:
           done
           exit "$status"
 
+      - name: Check sparse SRS sizing and preflight
+        shell: bash
+        working-directory: ci/aleo
+        run: |
+          if ! output="$(cargo +stable test --locked --offline -p bu-varuna --test sparse_srs)"; then
+            printf '%s\n' "$output"
+            exit 1
+          fi
+          printf '%s\n' "$output"
+          grep -qE '^test result: ok\. 4 passed; 0 failed; 0 ignored;' <<< "$output"
+
   oracle:
     if: ${{ contains(github.event.head_commit.message, '[test-inclusion]') }}
     runs-on: ubuntu-latest

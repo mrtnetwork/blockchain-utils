@@ -15,6 +15,7 @@ use bu_curves::curve::bls12_377::{Fr, G1Point};
 use bu_curves::curve::traits::CurvePoint;
 use bu_core::ct::{ct_is_zero_slice, ct_zeroize};
 use bu_core::rng::{try_global_fill, ChaCha20Rng, Rng};
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 
@@ -568,13 +569,6 @@ fn lcm(a: usize, b: usize) -> usize {
 }
 
 
-fn next_pow2(v: usize) -> Option<usize> {
-    let mut p = 1usize;
-    while p < v {
-        p = p.checked_mul(2)?;
-    }
-    Some(p)
-}
 
 
 
@@ -638,14 +632,35 @@ fn validate_subgroup(points: &[Fr], expected_len: usize) -> AleoResult<()> {
 
 
 
-struct CanonicalSizes {
+/// Sizes of the canonical domains before their points are materialized.
+pub(crate) struct CanonicalSizes {
     input_size: usize,
     r_size: usize,
     c_size: usize,
-    variable_positions: Vec<usize>,
-    matrices: [Vec<MatrixEntry>; 3],
     nonzero_counts: [usize; 3],
     k_sizes: [usize; 3],
+}
+
+impl CanonicalSizes {
+    pub(crate) fn srs_degree_bound(&self) -> usize {
+        let largest_k = self.k_sizes.into_iter().max().unwrap_or(2);
+        self.c_size.max(largest_k) - 2
+    }
+
+    pub(crate) fn mask_powers(&self, extension_degree: usize) -> AleoResult<usize> {
+        mask_coefficient_count(self.c_size, extension_degree)
+    }
+
+    pub(crate) fn prover_g1_capacity(&self, extension_degree: Option<usize>) -> AleoResult<usize> {
+        // Index and matrix-opening polynomials need at most K coefficients.
+        // Plain row and column quotients and openings need at most R−1 and C−1.
+        let largest_k = self.k_sizes.into_iter().max().unwrap_or(2);
+        let column_capacity = match extension_degree {
+            Some(degree) => self.mask_powers(degree)?,
+            None => self.c_size - 1,
+        };
+        Ok(largest_k.max(self.r_size - 1).max(column_capacity))
+    }
 }
 
 const HIDING_VARIABLES: usize = 3;
@@ -656,18 +671,26 @@ fn hiding_variable_count(num_variables: usize) -> AleoResult<usize> {
         .ok_or(AleoError::InvalidLength)
 }
 
+fn domain_size(count: usize) -> AleoResult<usize> {
+    count
+        .checked_next_power_of_two()
+        .filter(|&size| Domain::supports_size(size))
+        .ok_or(AleoError::InvalidLength)
+}
+
 fn canonical_variable_sizes(num_public: usize, num_variables: usize) -> AleoResult<(usize, usize)> {
     let plain_publics = num_public
         .checked_add(1)
         .filter(|&n| n <= num_variables)
         .ok_or(AleoError::InvalidLength)?;
-    let input_size = next_pow2(plain_publics).ok_or(AleoError::InvalidLength)?;
+    let input_size = domain_size(plain_publics)?;
     let padded_variables = input_size
         .checked_add(num_variables - plain_publics)
         .ok_or(AleoError::InvalidLength)?;
-    let variable_size = next_pow2(padded_variables)
-        .filter(|&n| n >= 2)
-        .ok_or(AleoError::InvalidLength)?;
+    let variable_size = domain_size(padded_variables)?;
+    if variable_size < 2 {
+        return Err(AleoError::InvalidLength);
+    }
     Ok((input_size, variable_size))
 }
 
@@ -679,101 +702,77 @@ fn mask_coefficient_count(variable_size: usize, extension_degree: usize) -> Aleo
         .ok_or(AleoError::InvalidLength)
 }
 
-pub(crate) fn required_hiding_mask_powers(r1cs: &R1cs, extension_degree: usize) -> AleoResult<usize> {
-    let (_, variable_size) =
-        canonical_variable_sizes(r1cs.num_public, hiding_variable_count(r1cs.num_variables)?)?;
-    mask_coefficient_count(variable_size, extension_degree)
+/// Merge equal variables in their first nonzero term's order, then discard
+/// canceled coefficients. The index commitments depend on this order.
+fn coalesce_row(
+    combination: &LinearCombination,
+    num_variables: usize,
+    entries: &mut Vec<(usize, Fr)>,
+) -> AleoResult<()> {
+    entries.clear();
+    let mut positions = BTreeMap::new();
+    for &(variable, coefficient) in &combination.terms {
+        if variable >= num_variables {
+            return Err(AleoError::InvalidLength);
+        }
+        if coefficient.is_zero() {
+            continue;
+        }
+        let position = *positions.entry(variable).or_insert_with(|| {
+            let index = entries.len();
+            entries.push((variable, Fr::zero()));
+            index
+        });
+        entries[position].1 = entries[position].1.add(&coefficient);
+    }
+    entries.retain(|&(_, coefficient)| !coefficient.is_zero());
+    Ok(())
 }
 
-pub(crate) fn canonical_prover_g1_capacity(
-    r1cs: &R1cs,
-    extension_degree: Option<usize>,
-) -> AleoResult<usize> {
-    let sizes = canonical_sizes(r1cs)?;
-
-
-    let index_and_matrix_capacity = sizes.k_sizes.into_iter().max().unwrap_or(0);
-    let column_capacity = match extension_degree {
-        Some(degree) => mask_coefficient_count(sizes.c_size, degree)?,
-        None => sizes.c_size - 1,
+/// Count coalesced entries directly from the sparse rows. Hiding adds one
+/// constraint, three private variables and one nonzero entry to each matrix.
+pub(crate) fn canonical_sizes(r1cs: &R1cs, hiding: bool) -> AleoResult<CanonicalSizes> {
+    if r1cs.num_public >= r1cs.num_variables {
+        return Err(AleoError::InvalidLength);
+    }
+    let num_variables = if hiding {
+        hiding_variable_count(r1cs.num_variables)?
+    } else {
+        r1cs.num_variables
     };
-    Ok(index_and_matrix_capacity.max(sizes.r_size - 1).max(column_capacity))
-}
-
-
-
-
-
-
-
-fn canonical_sizes(r1cs: &R1cs) -> AleoResult<CanonicalSizes> {
-
-    let (input_size, c_size) = canonical_variable_sizes(r1cs.num_public, r1cs.num_variables)?;
-    let input_plain_len = r1cs.num_public + 1;
-    for c in &r1cs.constraints {
-        for lc in [&c.a, &c.b, &c.c] {
-            if lc.terms.iter().any(|&(i, _)| i >= r1cs.num_variables) {
-                return Err(AleoError::InvalidLength);
-            }
+    let extra_row = usize::from(hiding);
+    let num_constraints = r1cs
+        .constraints
+        .len()
+        .checked_add(extra_row)
+        .ok_or(AleoError::InvalidLength)?;
+    let (input_size, c_size) = canonical_variable_sizes(r1cs.num_public, num_variables)?;
+    let r_size = domain_size(num_constraints.max(1))?;
+    let mut nonzero_counts = [extra_row; 3];
+    let mut entries = Vec::new();
+    for constraint in &r1cs.constraints {
+        let combinations = [&constraint.a, &constraint.b, &constraint.c];
+        for (count, combination) in nonzero_counts.iter_mut().zip(combinations) {
+            coalesce_row(combination, r1cs.num_variables, &mut entries)?;
+            *count = count
+                .checked_add(entries.len())
+                .ok_or(AleoError::InvalidLength)?;
         }
     }
-    let r_size = next_pow2(r1cs.constraints.len().max(1)).ok_or(AleoError::InvalidLength)?;
-
-
-    let step = c_size / input_size;
-    let mut variable_positions = alloc::vec![0usize; c_size];
-    for t in 0..input_size {
-        variable_positions[t] = t * step;
-    }
-    let mut rest = (0..c_size).filter(|p| p % step != 0);
-    for slot in variable_positions.iter_mut().skip(input_size) {
-        *slot = rest.next().expect("interleaving: remaining positions exhausted");
-    }
-
-
-    let mut matrices: [Vec<MatrixEntry>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-    for (row, constraint) in r1cs.constraints.iter().enumerate() {
-        let lcs = [&constraint.a, &constraint.b, &constraint.c];
-        for m in 0..3 {
-            let mut row_entries: Vec<MatrixEntry> = Vec::new();
-            for &(var, coeff) in &lcs[m].terms {
-                if coeff.is_zero() {
-                    continue;
-                }
-                let col = variable_positions[spec_plain_index(var, input_plain_len, input_size)];
-                match row_entries.iter_mut().find(|e| e.col == col) {
-                    Some(e) => e.value = e.value.add(&coeff),
-                    None => row_entries.push(MatrixEntry { row, col, value: coeff }),
-                }
-            }
-            matrices[m].extend(row_entries.into_iter().filter(|e| !e.value.is_zero()));
-        }
-    }
-
-
-    let mut nonzero_counts = [0usize; 3];
     let mut k_sizes = [0usize; 3];
-    for m in 0..3 {
-        nonzero_counts[m] = matrices[m].len();
-        k_sizes[m] = next_pow2(nonzero_counts[m].max(2)).ok_or(AleoError::InvalidLength)?;
+    for (size, count) in k_sizes.iter_mut().zip(nonzero_counts) {
+        *size = domain_size(count.max(2))?;
     }
-
     Ok(CanonicalSizes {
         input_size,
         r_size,
         c_size,
-        variable_positions,
-        matrices,
         nonzero_counts,
         k_sizes,
     })
 }
 
-
-
-
-
-
+/// Enumerate the subgroup in successive powers of the domain root.
 fn subgroup_points(size: usize) -> AleoResult<Vec<Fr>> {
     let domain = Domain::new(size).ok_or(AleoError::InvalidLength)?;
     let mut out = Vec::with_capacity(size);
@@ -799,8 +798,7 @@ fn subgroup_points(size: usize) -> AleoResult<Vec<Fr>> {
 
 
 
-pub(crate) fn canonical_domains(r1cs: &R1cs) -> AleoResult<CircuitDomains> {
-    let sizes = canonical_sizes(r1cs)?;
+pub(crate) fn canonical_domains(sizes: &CanonicalSizes) -> AleoResult<CircuitDomains> {
     Ok(CircuitDomains {
         constraint_domain: subgroup_points(sizes.r_size)?,
         variable_domain: subgroup_points(sizes.c_size)?,
@@ -863,33 +861,62 @@ pub(crate) fn augmented_skeleton(r1cs: &R1cs) -> AleoResult<R1cs> {
 
 
 pub fn index_circuit(r1cs: &R1cs, domains: &CircuitDomains) -> AleoResult<ProverCircuit> {
+    let sizes = canonical_sizes(r1cs, false)?;
+    index_circuit_with_sizes(r1cs, domains, &sizes)
+}
 
-
-    let CanonicalSizes {
+pub(crate) fn index_circuit_with_sizes(
+    r1cs: &R1cs,
+    domains: &CircuitDomains,
+    sizes: &CanonicalSizes,
+) -> AleoResult<ProverCircuit> {
+    let &CanonicalSizes {
         input_size,
         r_size,
         c_size,
-        variable_positions,
-        matrices,
-        mut nonzero_counts,
-        ..
-    } = canonical_sizes(r1cs)?;
+        nonzero_counts,
+        k_sizes,
+    } = sizes;
     if domains.input_domain_size != input_size {
         return Err(AleoError::InvalidLength);
     }
     validate_subgroup(&domains.constraint_domain, r_size)?;
     validate_subgroup(&domains.variable_domain, c_size)?;
+    for (points, size) in domains.k_domains.iter().zip(k_sizes) {
+        validate_subgroup(points, size)?;
+    }
+
     let step = c_size / input_size;
-    let input_domain: Vec<Fr> = (0..input_size).map(|t| domains.variable_domain[t * step]).collect();
+    let input_domain = (0..input_size)
+        .map(|t| domains.variable_domain[t * step])
+        .collect();
+    let mut variable_positions = alloc::vec![0usize; c_size];
+    for (t, slot) in variable_positions.iter_mut().take(input_size).enumerate() {
+        *slot = t * step;
+    }
+    let rest = (0..c_size).filter(|p| p % step != 0);
+    for (slot, position) in variable_positions.iter_mut().skip(input_size).zip(rest) {
+        *slot = position;
+    }
 
+    let plain_publics = r1cs.num_public + 1;
+    let mut matrices: [Vec<MatrixEntry>; 3] = nonzero_counts.map(Vec::with_capacity);
+    let mut entries = Vec::new();
+    for (row, constraint) in r1cs.constraints.iter().enumerate() {
+        let combinations = [&constraint.a, &constraint.b, &constraint.c];
+        for (matrix, combination) in matrices.iter_mut().zip(combinations) {
+            coalesce_row(combination, r1cs.num_variables, &mut entries)?;
+            matrix.extend(entries.iter().map(|&(variable, value)| MatrixEntry {
+                row,
+                col: variable_positions[spec_plain_index(variable, plain_publics, input_size)],
+                value,
+            }));
+        }
+    }
 
-    let mut k_sizes = [0usize; 3];
     let mut index_polys: Vec<IndexPolys> = Vec::with_capacity(3);
     for m in 0..3 {
-        nonzero_counts[m] = matrices[m].len();
-        let k_size = next_pow2(nonzero_counts[m].max(2)).ok_or(AleoError::InvalidLength)?;
-        k_sizes[m] = k_size;
-        validate_subgroup(&domains.k_domains[m], k_size)?;
+        let k_size = k_sizes[m];
         let k_points = &domains.k_domains[m];
         let mut row_vals = Vec::with_capacity(k_size);
         let mut col_vals = Vec::with_capacity(k_size);
@@ -904,7 +931,7 @@ pub fn index_circuit(r1cs: &R1cs, domains: &CircuitDomains) -> AleoResult<Prover
                     e.value,
                 )
             } else {
-
+                // Pad entry: (R[0], C[0], 0) — toy-derived pin, UNVERIFIED.
                 (domains.constraint_domain[0], domains.variable_domain[0], Fr::zero())
             };
             let rc = rv.mul(&cv);
@@ -913,8 +940,6 @@ pub fn index_circuit(r1cs: &R1cs, domains: &CircuitDomains) -> AleoResult<Prover
             rowcol_vals.push(rc);
             rowcolval_vals.push(rc.mul(&val));
         }
-
-
         index_polys.push(IndexPolys {
             row: interpolate_domain(k_points, &row_vals),
             col: interpolate_domain(k_points, &col_vals),

@@ -38,6 +38,8 @@ use alloc::vec::Vec;
 
 
 
+const TWO_ADICITY: u32 = 47;
+
 #[derive(Clone, Debug)]
 pub struct Domain {
     pub size: usize,
@@ -51,11 +53,15 @@ pub struct Domain {
 }
 
 impl Domain {
+    pub(crate) fn supports_size(n: usize) -> bool {
+        n.is_power_of_two() && n.trailing_zeros() <= TWO_ADICITY
+    }
+
 
 
     pub fn new(n: usize) -> Option<Self> {
 
-        if n == 0 || !n.is_power_of_two() || (n as u64) > (1u64 << 47) {
+        if !Self::supports_size(n) {
             return None;
         }
         let log_size = n.trailing_zeros();
@@ -440,7 +446,7 @@ fn par_chunks_mut(a: &mut [Fr], f: impl Fn(usize, &mut [Fr]) + Send + Sync) {
 
 
 fn root_of_unity(log_n: u32) -> Option<Fr> {
-    if log_n > 47 {
+    if log_n > TWO_ADICITY {
         return None;
     }
 
@@ -451,7 +457,7 @@ fn root_of_unity(log_n: u32) -> Option<Fr> {
     ])
     .ok()?;
     let mut w = omega_47;
-    for _ in 0..(47 - log_n) {
+    for _ in 0..(TWO_ADICITY - log_n) {
         w = w.square();
     }
     Some(w)

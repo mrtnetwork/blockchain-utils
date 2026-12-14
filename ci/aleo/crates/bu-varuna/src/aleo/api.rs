@@ -9,9 +9,8 @@ use super::transcript::Transcript;
 
 
 use super::varuna_prover::{
-    augmented_skeleton, canonical_domains, canonical_prover_g1_capacity, index_circuit,
-    prove_ahp_plain_transcript_indexed,
-    prove_ahp_zk_transcript_indexed, required_hiding_mask_powers, ProverCircuit,
+    augmented_skeleton, canonical_domains, canonical_sizes, index_circuit_with_sizes,
+    prove_ahp_plain_transcript_indexed, prove_ahp_zk_transcript_indexed, ProverCircuit,
 };
 use bu_curves::curve::bls12_377::{Fr, G1Point, G2Point};
 use bu_curves::curve::traits::CurvePoint;
@@ -609,10 +608,27 @@ fn mode_r1cs(r1cs: &R1cs, mode: AleoMode) -> AleoResult<Cow<'_, R1cs>> {
     }
 }
 
-fn index_for_mode(r1cs: &R1cs, mode: AleoMode) -> AleoResult<ProverCircuit> {
+fn index_for_mode(
+    params: &AleoParams,
+    r1cs: &R1cs,
+    mode: AleoMode,
+    require_hiding_mask: bool,
+) -> AleoResult<ProverCircuit> {
+    let hiding = mode == AleoMode::Hiding;
+    let sizes = canonical_sizes(r1cs, hiding)?;
+    if hiding
+        && require_hiding_mask
+        && params.powers_g1.len() < sizes.mask_powers(ALEO_EXTENSION_DEGREE)?
+    {
+        return Err(AleoError::DegreeTooLarge);
+    }
+    if params.srs_degree_bound < sizes.srs_degree_bound() {
+        return Err(AleoError::DegreeTooLarge);
+    }
+
     let indexed_r1cs = mode_r1cs(r1cs, mode)?;
-    let domains = canonical_domains(&indexed_r1cs)?;
-    index_circuit(&indexed_r1cs, &domains)
+    let domains = canonical_domains(&sizes)?;
+    index_circuit_with_sizes(&indexed_r1cs, &domains, &sizes)
 }
 
 
@@ -620,26 +636,15 @@ fn index_for_mode(r1cs: &R1cs, mode: AleoMode) -> AleoResult<ProverCircuit> {
 
 
 pub fn required_prover_g1_powers(mode: AleoMode, r1cs: &R1cs) -> AleoResult<usize> {
-    validate_circuit_shape(r1cs)?;
-    let indexed_r1cs = mode_r1cs(r1cs, mode)?;
-    let extension = (mode == AleoMode::Hiding).then_some(ALEO_EXTENSION_DEGREE);
-    canonical_prover_g1_capacity(&indexed_r1cs, extension)
+    let hiding = mode == AleoMode::Hiding;
+    let sizes = canonical_sizes(r1cs, hiding)?;
+    sizes.prover_g1_capacity(hiding.then_some(ALEO_EXTENSION_DEGREE))
 }
 
 
 
 
 
-fn check_srs_degree_bound(params: &AleoParams, indexed: &ProverCircuit) -> AleoResult<()> {
-    let mut needed = indexed.info.variable_domain_size.saturating_sub(2);
-    for &km in &indexed.info.k_domain_sizes {
-        needed = needed.max(km.saturating_sub(2));
-    }
-    if params.srs_degree_bound < needed {
-        return Err(AleoError::DegreeTooLarge);
-    }
-    Ok(())
-}
 
 
 
@@ -694,7 +699,7 @@ fn verify_mode_inner(
 
 
 
-    let indexed = index_for_mode(r1cs, mode)?;
+    let indexed = index_for_mode(params, r1cs, mode, false)?;
 
 
 
@@ -702,7 +707,6 @@ fn verify_mode_inner(
 
 
 
-    check_srs_degree_bound(params, &indexed)?;
 
 
 
@@ -1194,33 +1198,10 @@ fn prepare_cached_inner(
     require_gamma: bool,
 ) -> AleoResult<PreparedProving> {
     validate_circuit_shape(r1cs)?;
-
-
-
-
-
-
-
-    if require_gamma && mode == AleoMode::Hiding {
-        if params.gamma_powers_g1.is_empty() {
-            return Err(AleoError::InvalidLength);
-        }
-        let mask_powers = required_hiding_mask_powers(r1cs, ALEO_EXTENSION_DEGREE)?;
-        if params.powers_g1.len() < mask_powers {
-            return Err(AleoError::DegreeTooLarge);
-        }
+    if require_gamma && mode == AleoMode::Hiding && params.gamma_powers_g1.is_empty() {
+        return Err(AleoError::InvalidLength);
     }
-
-
-
-
-
-
-
-
-
-    let indexed = index_for_mode(r1cs, mode)?;
-    check_srs_degree_bound(params, &indexed)?;
+    let indexed = index_for_mode(params, r1cs, mode, require_gamma)?;
     check_index_polys_fit(params, &indexed)?;
     let index_commitments_vec = index_commitments_12(&indexed, &params.powers_g1);
     let mut index_commitments = [Commitment(G1Point::identity()); 12];
@@ -1945,8 +1926,7 @@ pub fn verify_batch_mode(
     let mut indexed_owned: Vec<ProverCircuit> = Vec::with_capacity(circuits.len());
     let mut index12_list: Vec<[Commitment; 12]> = Vec::with_capacity(circuits.len());
     for view in circuits {
-        let indexed = index_for_mode(&view.r1cs, mode)?;
-        check_srs_degree_bound(params, &indexed)?;
+        let indexed = index_for_mode(params, &view.r1cs, mode, false)?;
         check_index_polys_fit(params, &indexed)?;
         let recomputed = index_commitments_12(&indexed, &params.powers_g1);
         let mut twelve = [Commitment(G1Point::identity()); 12];
