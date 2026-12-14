@@ -13,6 +13,10 @@ use group::ff::Field;
 mod fixture;
 mod parameters;
 
+#[cfg(feature = "wasm-verify")]
+#[path = "../../wasm-verify/bridge.rs"]
+mod wasm_verify;
+
 use fixture::{Fixture, DEPTH, INPUT_LABELS};
 
 const PROOF_BYTES: usize = 192;
@@ -180,6 +184,13 @@ fn main() -> Result<()> {
     println!("Verified Sapling Spend ceremony interoperability");
     #[cfg(feature = "native-verify")]
     sapling_native_verify::verify_spend(
+        &loaded.bytes,
+        &official_wire,
+        &product_wire,
+        &public.map(|field| field.to_bytes()),
+    )?;
+    #[cfg(feature = "wasm-verify")]
+    wasm_verify::verify(
         &loaded.bytes,
         &official_wire,
         &product_wire,

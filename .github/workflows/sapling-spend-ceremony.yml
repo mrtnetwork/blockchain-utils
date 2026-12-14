@@ -11,9 +11,12 @@ jobs:
   sapling-spend-ceremony:
     if: >-
       ${{ contains(github.event.head_commit.message, '[test-sapling-spend-ceremony]')
-          || contains(github.event.head_commit.message, '[test-sapling-native-verify]') }}
+          || contains(github.event.head_commit.message, '[test-sapling-native-verify]')
+          || contains(github.event.head_commit.message, '[test-sapling-wasm-verify]') }}
     env:
-      SAPLING_VERIFY_MODE: ${{ contains(github.event.head_commit.message, '[test-sapling-native-verify]') && 'native' || 'ceremony' }}
+      SAPLING_VERIFY_MODE: >-
+        ${{ contains(github.event.head_commit.message, '[test-sapling-wasm-verify]') && 'wasm'
+            || (contains(github.event.head_commit.message, '[test-sapling-native-verify]') && 'native' || 'ceremony') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -28,13 +31,18 @@ jobs:
           case "$SAPLING_VERIFY_MODE" in
             ceremony) features=() ;;
             native) features=(--features native-verify) ;;
+            wasm) features=(--features wasm-verify) ;;
             *) echo 'Invalid Sapling verification mode' >&2; exit 1 ;;
           esac
           run_dir="$(mktemp -d "$RUNNER_TEMP/sapling-spend.XXXXXXXX")"
           parameter_file="$run_dir/sapling-spend.params"
           stdout="$run_dir/stdout"
           expected="$run_dir/expected"
-          trap 'rm -f -- "$parameter_file" "$stdout" "$expected"; rmdir -- "$run_dir"' EXIT
+          trap 'rm -rf -- "$run_dir"' EXIT
+          if [[ "$SAPLING_VERIFY_MODE" == wasm ]]; then
+            bash ../wasm-verify/prepare-node.sh "$run_dir/wasm"
+            export SAPLING_WASM_VERIFY_MODULE="$run_dir/wasm/glue/sapling_wasm_verify.js"
+          fi
           status="$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
             --connect-timeout 15 --max-time 180 --retry 2 --retry-max-time 240 \
             --max-filesize 47958396 --write-out '%{http_code}' --output "$parameter_file" \
@@ -58,6 +66,8 @@ jobs:
           EXPECTED
           if [[ "$SAPLING_VERIFY_MODE" == native ]]; then
             printf '%s\n' 'Verified Sapling Spend ceremony proof bytes through native C ABI' >> "$expected"
+          elif [[ "$SAPLING_VERIFY_MODE" == wasm ]]; then
+            printf '%s\n' 'Verified Sapling Spend ceremony proof bytes through WASM' >> "$expected"
           fi
           if ! cmp -s "$stdout" "$expected"; then
             echo "Unexpected Sapling Spend verification markers in $SAPLING_VERIFY_MODE mode" >&2

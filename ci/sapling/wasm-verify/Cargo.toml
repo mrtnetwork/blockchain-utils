@@ -1,0 +1,22 @@
+[package]
+name = "sapling-wasm-verify"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bu-groth16 = { path = "../crates/bu-groth16", default-features = false }
+bu-zcash = { path = "../crates/bu-zcash", default-features = false }
+wasm-bindgen = { version = "=0.2.92", optional = true, default-features = false }
+
+[features]
+default = []
+wasm = ["bu-groth16/std", "bu-zcash/std", "dep:wasm-bindgen", "wasm-bindgen/std"]
+groth16-prover = ["bu-groth16/groth16-prover", "bu-zcash/groth16-prover"]
+zcash-sapling = ["groth16-prover", "bu-zcash/zcash-sapling"]

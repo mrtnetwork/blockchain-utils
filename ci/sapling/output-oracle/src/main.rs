@@ -16,6 +16,10 @@ use sapling_crypto::{
     zip32::ExtendedSpendingKey,
 };
 
+#[cfg(feature = "wasm-verify")]
+#[path = "../../wasm-verify/bridge.rs"]
+mod wasm_verify;
+
 const PARAMETER_BYTES: usize = 3_592_860;
 const PARAMETER_BLAKE2B_512: &str = "657e3d38dbb5cb5e7dd2970e8b03d69b4787dd907285b5a7f0790dcc8072f60bf593b32cc2d1c030e00ff5ae64bf84c5c3beb84ddc841d48264b4a171744d028";
 const PROOF_BYTES: usize = 192;
@@ -271,5 +275,7 @@ fn main() -> Result<()> {
     println!("Verified Sapling Output ceremony interoperability");
     #[cfg(feature = "native-verify")]
     sapling_native_verify::verify_output(&parameters, &official_wire, &native_wire, &public_le)?;
+    #[cfg(feature = "wasm-verify")]
+    wasm_verify::verify(&parameters, &official_wire, &native_wire, &public_le)?;
     Ok(())
 }
