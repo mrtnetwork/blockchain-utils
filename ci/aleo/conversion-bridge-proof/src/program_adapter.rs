@@ -41,3 +41,12 @@ pub fn prepare_transfer_private(
     let program = CREDITS_PROGRAM.get().ok_or(ExecError::InvalidScope)?;
     baseline_exec::package::prepare_transfer_private(inputs, program)
 }
+
+pub use baseline_exec::package::{
+    prove_join, JoinPackageInputs, MainnetJoinProofKeys, PreparedJoinPackage,
+};
+
+pub fn prepare_join(inputs: &JoinPackageInputs<'_>) -> Result<PreparedJoinPackage, ExecError> {
+    let program = CREDITS_PROGRAM.get().ok_or(ExecError::InvalidScope)?;
+    baseline_exec::package::prepare_join(inputs, program)
+}

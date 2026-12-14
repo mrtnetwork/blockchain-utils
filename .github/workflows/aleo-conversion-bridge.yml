@@ -45,3 +45,19 @@ jobs:
           set -o pipefail
           cargo +stable run --release --locked -- transfer-private | tee transfer-private-bridge.log
           grep -Fx 'Mainnet transfer-private bridge transaction, execution and fee verified' transfer-private-bridge.log
+
+  join-bridge:
+    if: ${{ contains(github.event.head_commit.message, '[test-join-bridge]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify the canonical join bridge transaction with snarkVM
+        working-directory: ci/aleo/conversion-bridge-proof
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo +stable run --release --locked -- join | tee join-bridge.log
+          grep -Fx 'Mainnet join bridge transaction, execution and fee verified' join-bridge.log

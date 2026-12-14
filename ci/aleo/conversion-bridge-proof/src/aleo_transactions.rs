@@ -1,12 +1,15 @@
 //! V1 inputs for canonical Mainnet credits transactions with a public fee.
 //!
-//! All operations read `1u8 || account_seed || recipient || amount || priority_fee
-//! || main_nonce || fee_nonce || trusted_global_root`. Fields and compressed
-//! x-coordinates use 32-byte LE. Amount and priority fee use u64 LE.
-//! Private-to-public and transfer_private continue with `record_version_u8 ||
-//! owner || record_nonce || record_balance_u64_le || state_path`. Use
-//! `StatePathValue::to_bytes_le`.
-//! The verifier pack concatenates the exact versioned Mainnet transfer artifact,
+//! Transfers read `1u8 || account_seed || recipient || amount || priority_fee ||
+//! main_nonce || fee_nonce || trusted_global_root`, followed by one record and
+//! path for a record spend. Join reads `1u8 || account_seed || priority_fee ||
+//! main_nonce || fee_nonce || trusted_global_root`, followed by the two records
+//! and their respective paths in request order.
+//!
+//! Fields and compressed x-coordinates use 32-byte LE. Amounts and priority fees
+//! use u64 LE. Each record spend is `record_version_u8 || owner || record_nonce ||
+//! record_balance_u64_le || state_path` with `StatePathValue::to_bytes_le`.
+//! The verifier pack concatenates the exact versioned Mainnet operation artifact,
 //! the V1 inclusion artifact for record spends, and the public fee artifact.
 //! The separate, required entropy carries 32 cryptographically random bytes.
 
@@ -16,11 +19,11 @@ use bu_curves::curve::{bls12_377::Fr, edwards_bls12::EdwardsBls12Point, CurvePoi
 use bu_exec::builder::ExecError;
 use bu_exec::credits_record::{CreditsPlaintextRecord, CreditsRecordVersion};
 use bu_exec::package::{
-    prepare_private_to_public, prepare_public_to_private, prepare_transfer_private,
-    prove_private_to_public, prove_public_to_private, prove_transfer_private,
-    MainnetPrivateToPublicProofKeys, MainnetPublicToPrivateProofKeys,
-    MainnetTransferPrivateProofKeys, PrivateToPublicPackageInputs, PublicToPrivatePackageInputs,
-    TransferPrivatePackageInputs,
+    prepare_join, prepare_private_to_public, prepare_public_to_private, prepare_transfer_private,
+    prove_join, prove_private_to_public, prove_public_to_private, prove_transfer_private,
+    JoinPackageInputs, MainnetJoinProofKeys, MainnetPrivateToPublicProofKeys,
+    MainnetPublicToPrivateProofKeys, MainnetTransferPrivateProofKeys, PrivateToPublicPackageInputs,
+    PublicToPrivatePackageInputs, TransferPrivatePackageInputs,
 };
 use bu_exec::state_path::{StatePathValue, STATE_PATH_WIRE_BYTES};
 use bu_varuna::aleo::api::{AleoParams, AleoVersion};
@@ -32,6 +35,7 @@ const ENTROPY_BYTES: usize = 32;
 const U64_BYTES: usize = 8;
 const VERIFIER_BYTES: usize = 673;
 const COMMON_INPUT_BYTES: usize = 1 + 5 * FIELD_BYTES + 2 * U64_BYTES;
+const JOIN_PREFIX_BYTES: usize = 1 + 4 * FIELD_BYTES + U64_BYTES;
 const RECORD_INPUT_BYTES: usize = 1 + 2 * FIELD_BYTES + U64_BYTES + STATE_PATH_WIRE_BYTES;
 
 #[derive(Clone, Copy)]
@@ -39,6 +43,7 @@ pub(super) enum Operation {
     PrivateToPublic,
     PublicToPrivate,
     TransferPrivate,
+    Join,
 }
 
 impl Operation {
@@ -53,6 +58,7 @@ impl Operation {
                 (COMMON_INPUT_BYTES + RECORD_INPUT_BYTES, 3)
             }
             Self::PublicToPrivate => (COMMON_INPUT_BYTES, 2),
+            Self::Join => (JOIN_PREFIX_BYTES + 2 * RECORD_INPUT_BYTES, 3),
         };
         if inputs != input_size
             || verifiers != verifier_count * VERIFIER_BYTES
@@ -85,6 +91,13 @@ impl<'a> Packet<'a> {
 
     fn field(&mut self) -> Result<Fr, TransactionError> {
         Fr::from_bytes_le(self.read()?).map_err(|_| TransactionError::Parse)
+    }
+
+    fn check_version(&mut self) -> Result<(), TransactionError> {
+        if self.read::<1>()?[0] != PACKET_VERSION {
+            return Err(TransactionError::Kind);
+        }
+        Ok(())
     }
 
     fn point(&mut self) -> Result<EdwardsBls12Point, TransactionError> {
@@ -132,9 +145,7 @@ struct CommonInputs {
 
 impl CommonInputs {
     fn decode(packet: &mut Packet<'_>) -> Result<Self, TransactionError> {
-        if packet.read::<1>()?[0] != PACKET_VERSION {
-            return Err(TransactionError::Kind);
-        }
+        packet.check_version()?;
         let seed = packet.read()?;
         let recipient = packet.point()?;
         let amount = packet.integer()?;
@@ -142,13 +153,7 @@ impl CommonInputs {
         let main_nonce = packet.field()?;
         let fee_nonce = packet.field()?;
         let expected_global_state_root = packet.field()?;
-        if main_nonce.is_zero()
-            || fee_nonce.is_zero()
-            || main_nonce.ct_eq(&fee_nonce) == 1
-            || expected_global_state_root.is_zero()
-        {
-            return Err(TransactionError::Parse);
-        }
+        validate_request_fields(&main_nonce, &fee_nonce, &expected_global_state_root)?;
         let private_key =
             AleoPrivateKey::from_seed_le(seed).map_err(|_| TransactionError::Parse)?;
         Ok(Self {
@@ -161,6 +166,53 @@ impl CommonInputs {
             expected_global_state_root,
         })
     }
+}
+
+struct JoinInputs {
+    private_key: AleoPrivateKey,
+    priority_fee: u64,
+    main_nonce: Fr,
+    fee_nonce: Fr,
+    expected_global_state_root: Fr,
+    records: [(CreditsPlaintextRecord, StatePathValue); 2],
+}
+
+impl JoinInputs {
+    fn decode(packet: &mut Packet<'_>) -> Result<Self, TransactionError> {
+        packet.check_version()?;
+        let seed = packet.read()?;
+        let priority_fee = packet.integer()?;
+        let main_nonce = packet.field()?;
+        let fee_nonce = packet.field()?;
+        let expected_global_state_root = packet.field()?;
+        validate_request_fields(&main_nonce, &fee_nonce, &expected_global_state_root)?;
+        let private_key =
+            AleoPrivateKey::from_seed_le(seed).map_err(|_| TransactionError::Parse)?;
+        let records = [packet.record_spend()?, packet.record_spend()?];
+        Ok(Self {
+            private_key,
+            priority_fee,
+            main_nonce,
+            fee_nonce,
+            expected_global_state_root,
+            records,
+        })
+    }
+}
+
+fn validate_request_fields(
+    main_nonce: &Fr,
+    fee_nonce: &Fr,
+    root: &Fr,
+) -> Result<(), TransactionError> {
+    if main_nonce.is_zero()
+        || fee_nonce.is_zero()
+        || main_nonce.ct_eq(fee_nonce) == 1
+        || root.is_zero()
+    {
+        return Err(TransactionError::Parse);
+    }
+    Ok(())
 }
 
 fn input_error(error: ExecError) -> TransactionError {
@@ -189,33 +241,24 @@ pub(super) fn prove_transaction(
     }
 
     let mut packet = Packet(inputs);
-    let CommonInputs {
-        private_key,
-        recipient,
-        amount,
-        priority_fee,
-        main_nonce,
-        fee_nonce,
-        expected_global_state_root,
-    } = CommonInputs::decode(&mut packet)?;
-    let (transfer, remaining_verifiers) = verifiers.split_at(VERIFIER_BYTES);
+    let (main, remaining_verifiers) = verifiers.split_at(VERIFIER_BYTES);
     match operation {
         Operation::PrivateToPublic => {
+            let common = CommonInputs::decode(&mut packet)?;
             let (inclusion, fee) = remaining_verifiers.split_at(VERIFIER_BYTES);
-            let keys =
-                MainnetPrivateToPublicProofKeys::from_verifier_bytes(transfer, inclusion, fee)
-                    .map_err(|_| TransactionError::Parse)?;
+            let keys = MainnetPrivateToPublicProofKeys::from_verifier_bytes(main, inclusion, fee)
+                .map_err(|_| TransactionError::Parse)?;
             let (record, state_path) = packet.record_spend()?;
             let package = prepare_private_to_public(&PrivateToPublicPackageInputs {
-                private_key: &private_key,
+                private_key: &common.private_key,
                 record: &record,
-                recipient,
-                amount,
-                priority_fee,
-                main_nonce,
-                fee_nonce,
+                recipient: common.recipient,
+                amount: common.amount,
+                priority_fee: common.priority_fee,
+                main_nonce: common.main_nonce,
+                fee_nonce: common.fee_nonce,
                 state_path: &state_path,
-                expected_global_state_root,
+                expected_global_state_root: common.expected_global_state_root,
             })
             .map_err(input_error)?;
             prove_private_to_public(package, params, &keys, entropy)
@@ -223,17 +266,18 @@ pub(super) fn prove_transaction(
                 .map_err(|_| TransactionError::Prove)
         }
         Operation::PublicToPrivate => {
+            let common = CommonInputs::decode(&mut packet)?;
             let keys =
-                MainnetPublicToPrivateProofKeys::from_verifier_bytes(transfer, remaining_verifiers)
+                MainnetPublicToPrivateProofKeys::from_verifier_bytes(main, remaining_verifiers)
                     .map_err(|_| TransactionError::Parse)?;
             let package = prepare_public_to_private(&PublicToPrivatePackageInputs {
-                private_key: &private_key,
-                recipient,
-                amount,
-                priority_fee,
-                main_nonce,
-                fee_nonce,
-                expected_global_state_root,
+                private_key: &common.private_key,
+                recipient: common.recipient,
+                amount: common.amount,
+                priority_fee: common.priority_fee,
+                main_nonce: common.main_nonce,
+                fee_nonce: common.fee_nonce,
+                expected_global_state_root: common.expected_global_state_root,
             })
             .map_err(input_error)?;
             prove_public_to_private(package, params, &keys, entropy)
@@ -241,24 +285,45 @@ pub(super) fn prove_transaction(
                 .map_err(|_| TransactionError::Prove)
         }
         Operation::TransferPrivate => {
+            let common = CommonInputs::decode(&mut packet)?;
             let (inclusion, fee) = remaining_verifiers.split_at(VERIFIER_BYTES);
-            let keys =
-                MainnetTransferPrivateProofKeys::from_verifier_bytes(transfer, inclusion, fee)
-                    .map_err(|_| TransactionError::Parse)?;
+            let keys = MainnetTransferPrivateProofKeys::from_verifier_bytes(main, inclusion, fee)
+                .map_err(|_| TransactionError::Parse)?;
             let (record, state_path) = packet.record_spend()?;
             let package = prepare_transfer_private(&TransferPrivatePackageInputs {
-                private_key: &private_key,
+                private_key: &common.private_key,
                 record: &record,
-                recipient,
-                amount,
-                priority_fee,
-                main_nonce,
-                fee_nonce,
+                recipient: common.recipient,
+                amount: common.amount,
+                priority_fee: common.priority_fee,
+                main_nonce: common.main_nonce,
+                fee_nonce: common.fee_nonce,
                 state_path: &state_path,
-                expected_global_state_root,
+                expected_global_state_root: common.expected_global_state_root,
             })
             .map_err(input_error)?;
             prove_transfer_private(package, params, &keys, entropy)
+                .and_then(|proved| proved.transaction_wire())
+                .map_err(|_| TransactionError::Prove)
+        }
+        Operation::Join => {
+            let input = JoinInputs::decode(&mut packet)?;
+            let (inclusion, fee) = remaining_verifiers.split_at(VERIFIER_BYTES);
+            let keys = MainnetJoinProofKeys::from_verifier_bytes(main, inclusion, fee)
+                .map_err(|_| TransactionError::Parse)?;
+            let package = prepare_join(&JoinPackageInputs {
+                private_key: &input.private_key,
+                records: input
+                    .records
+                    .each_ref()
+                    .map(|(record, path)| (record, path)),
+                priority_fee: input.priority_fee,
+                main_nonce: input.main_nonce,
+                fee_nonce: input.fee_nonce,
+                expected_global_state_root: input.expected_global_state_root,
+            })
+            .map_err(input_error)?;
+            prove_join(package, params, &keys, entropy)
                 .and_then(|proved| proved.transaction_wire())
                 .map_err(|_| TransactionError::Prove)
         }

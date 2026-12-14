@@ -13,6 +13,13 @@ pub mod state_path {
 }
 
 mod aleo_transactions;
+#[path = "../../join-proof/src"]
+mod join_fixture {
+    #[allow(dead_code)]
+    pub(super) mod official;
+    #[allow(dead_code)]
+    pub(super) mod reference;
+}
 #[path = "program_adapter.rs"]
 pub mod package;
 #[path = "../../private-public-proof/src/reference.rs"]
@@ -34,6 +41,7 @@ use aleo_transactions::{prove_transaction, Operation};
 use anyhow::{anyhow, ensure, Context, Result};
 use bu_core::ct::ct_zeroize;
 use bu_curves::curve::bls12_377::Fr;
+use join_fixture::{official as join_official, reference};
 use snarkvm_algorithms::snark::varuna::VarunaVersion;
 use snarkvm_console_account::Address;
 use snarkvm_console_network::{ConsensusVersion, MainnetV0 as N};
@@ -54,7 +62,7 @@ fn main() -> Result<()> {
     ensure!(
         matches!(
             case.as_str(),
-            "private-to-public" | "public-to-private" | "transfer-private"
+            "private-to-public" | "public-to-private" | "transfer-private" | "join"
         ),
         "unknown transaction case"
     );
@@ -68,6 +76,11 @@ fn main() -> Result<()> {
         "transfer-private" => {
             transfer_private(&process)?;
             println!("Mainnet transfer-private bridge transaction, execution and fee verified");
+            return Ok(());
+        }
+        "join" => {
+            join(&process)?;
+            println!("Mainnet join bridge transaction, execution and fee verified");
             return Ok(());
         }
         _ => unreachable!(),
@@ -186,6 +199,58 @@ fn transfer_private(process: &Process<N>) -> Result<()> {
         consensus: private_transfer::CONSENSUS,
     };
     verify_transaction(process, &wire, &fixture.execution, &fixture.fee, expected)
+}
+
+fn join(process: &Process<N>) -> Result<()> {
+    let fixture = reference::fixture(process)?;
+    let root = reference::trusted_global_state_root()?;
+    let (main_nonce, fee_nonce) = reference::request_nonces()?;
+    let mut packet = vec![1];
+    push_field(&mut packet, Fr::one());
+    packet.extend_from_slice(&reference::PRIORITY.to_le_bytes());
+    for field in [main_nonce, fee_nonce, root] {
+        push_field(&mut packet, field);
+    }
+    ensure!(packet.len() == 137);
+    let owner = fixture.payer.to_bytes_le()?;
+    for ((record, path), balance) in fixture
+        .consumed
+        .iter()
+        .zip(&fixture.paths)
+        .zip(reference::BALANCES)
+    {
+        ensure!(root.ct_eq(&reference::field(&path.global_state_root())?) == 1);
+        let start = packet.len();
+        packet.push(1);
+        packet.extend_from_slice(&owner);
+        packet.extend_from_slice(&record.nonce().to_bytes_le()?);
+        packet.extend_from_slice(&balance.to_le_bytes());
+        packet.extend_from_slice(&path.to_bytes_le()?);
+        ensure!(packet.len() == start + 2521);
+    }
+    ensure!(packet.len() == 5179);
+
+    let keys = join_official::verifiers(process, &fixture)?;
+    let verifiers = [keys.join_bytes, keys.inclusion_bytes, keys.fee_bytes];
+    let wire = run_bridge(
+        Operation::Join,
+        packet,
+        &verifiers,
+        join_official::G1_CAPACITY,
+    )?;
+    ensure!(wire.len() == 3571);
+    let transaction: Transaction<N> = canonical(&wire)?;
+    let Transaction::Execute(_, _, execution, Some(fee)) = transaction else {
+        anyhow::bail!("expected the join bridge transaction with its public fee");
+    };
+    join_official::verify_package(
+        process,
+        &fixture,
+        &execution.to_bytes_le()?,
+        &fee.to_bytes_le()?,
+        &wire,
+    )?;
+    Ok(())
 }
 
 fn common_inputs(
