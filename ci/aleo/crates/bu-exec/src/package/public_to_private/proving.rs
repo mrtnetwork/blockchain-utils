@@ -1,14 +1,13 @@
 //! Proof generation for the pinned Mainnet public-to-private package.
 
 use alloc::vec::Vec;
-use bu_varuna::aleo::api::{prove_with_key, AleoParams};
-use bu_varuna::aleo::codec::{sonic_proof_to_bytes, AleoVerifyingKey};
+use bu_varuna::aleo::api::AleoParams;
 
 use super::super::proving::{
-    checked_verifier, hiding_capacity, prepare_pinned_proving_key, proof_seeds,
-    prove_execution_wire, prove_fee_wire, ProofDomains, ProvedPackage, VerifierPin, FEE_PIN,
+    proof_seeds, prove_execution_wire, prove_fee_wire, single_execution_public_fee_capacity,
+    ProofDomains, ProvedPackage, SingleExecutionPublicFeeKeys, VerifierPin,
 };
-use super::{constraint, ExecError, Fr, PreparedPublicToPrivatePackage, EXECUTION_BATCH_SIZES};
+use super::{ExecError, Fr, PreparedPublicToPrivatePackage, EXECUTION_BATCH_SIZES};
 
 const PROOF_DOMAINS: ProofDomains = ProofDomains {
     execution: b"bu/aleo/executeTransferPublicToPrivate/transfer_public_to_private/v1",
@@ -30,18 +29,12 @@ pub(super) const TRANSFER_PIN: VerifierPin = VerifierPin {
 };
 
 /// Approved verifier metadata for the transfer and public-fee circuits.
-pub struct MainnetPublicToPrivateProofKeys {
-    transfer: AleoVerifyingKey,
-    fee: AleoVerifyingKey,
-}
+pub struct MainnetPublicToPrivateProofKeys(SingleExecutionPublicFeeKeys);
 
 impl MainnetPublicToPrivateProofKeys {
     /// Load the exact versioned Mainnet verifier artifacts for the transfer and fee.
     pub fn from_verifier_bytes(transfer: &[u8], fee: &[u8]) -> Result<Self, ExecError> {
-        let transfer = checked_verifier(transfer, &TRANSFER_PIN)?;
-        let fee = checked_verifier(fee, &FEE_PIN)?;
-        constraint(transfer.id != fee.id)?;
-        Ok(Self { transfer, fee })
+        SingleExecutionPublicFeeKeys::from_verifier_bytes(transfer, fee, &TRANSFER_PIN).map(Self)
     }
 }
 
@@ -72,9 +65,7 @@ impl PreparedPublicToPrivatePackage {
     /// Minimum unshifted G1 capacity for both proofs. Supply shifted and
     /// gamma powers separately using the trusted parameter loader.
     pub fn required_prover_g1_powers(&self) -> Result<usize, ExecError> {
-        let main = hiding_capacity(&self.main.circuit)?;
-        let fee = hiding_capacity(&self.fee.circuit)?;
-        Ok(main.max(fee))
+        single_execution_public_fee_capacity(&self.main.circuit, &self.fee.circuit)
     }
 }
 
@@ -88,42 +79,16 @@ pub fn prove_public_to_private(
     keys: &MainnetPublicToPrivateProofKeys,
     root_entropy: &[u8; 32],
 ) -> Result<ProvedPublicToPrivatePackage, ExecError> {
-    let (execution_seed, fee_seed) = proof_seeds(
+    let seeds = proof_seeds(
         params.version,
         root_entropy,
         &PROOF_DOMAINS,
         &package.main.tcm,
         &package.fee.tcm,
     )?;
-    if params.powers_g1.len() < package.required_prover_g1_powers()? {
-        return Err(ExecError::InvalidLength);
-    }
-
-    let main_key = prepare_pinned_proving_key(params, &package.main.circuit, &keys.transfer)?;
-    let fee_key = prepare_pinned_proving_key(params, &package.fee.circuit, &keys.fee)?;
-
-    let execution_proof = prove_with_key(
-        &main_key,
-        &package.main.circuit.assignment,
-        Some(execution_seed.as_bytes()),
-    )
-    .map_err(|_| ExecError::ConstraintUnsatisfied)?;
-    drop(main_key);
-    drop(execution_seed);
-    drop(package.main);
-    let fee_proof = prove_with_key(
-        &fee_key,
-        &package.fee.circuit.assignment,
-        Some(fee_seed.as_bytes()),
-    )
-    .map_err(|_| ExecError::ConstraintUnsatisfied)?;
-    drop(fee_key);
-    drop(fee_seed);
-    drop(package.fee.circuit);
-
-    let execution_proof =
-        sonic_proof_to_bytes(&execution_proof.proof, true).map_err(|_| ExecError::Parse)?;
-    let fee_proof = sonic_proof_to_bytes(&fee_proof.proof, true).map_err(|_| ExecError::Parse)?;
+    let (execution_proof, fee_proof) =
+        keys.0
+            .prove(params, package.main.circuit, package.fee.circuit, seeds)?;
     let execution_wire = prove_execution_wire(
         package.execution_wire,
         &execution_proof,

@@ -1,3 +1,4 @@
+mod public_transfer;
 mod reference;
 #[path = "../../inclusion-proof/src/support.rs"]
 #[allow(dead_code)]
@@ -28,6 +29,18 @@ use reference::{
 };
 
 fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    let Some(case) = args.next() else {
+        return public_to_private();
+    };
+    ensure!(
+        case == "transfer-public" && args.next().is_none(),
+        "unknown proof case"
+    );
+    public_transfer::verify()
+}
+
+fn public_to_private() -> Result<()> {
     let process = Process::<N>::load().context("load pinned Mainnet process")?;
     let fixture = reference::fixture(&process)?;
     let package = prepare(&fixture)?;

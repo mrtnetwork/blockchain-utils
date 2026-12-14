@@ -16,6 +16,7 @@ mod proving;
 mod public_to_private;
 mod split;
 mod transfer_private;
+mod transfer_public;
 
 pub use join::{
     prepare_join, prove_join, JoinPackageInputs, MainnetJoinProofKeys, PreparedJoinPackage,
@@ -42,6 +43,10 @@ pub use split::{
 pub use transfer_private::{
     prepare_transfer_private, prove_transfer_private, MainnetTransferPrivateProofKeys,
     PreparedTransferPrivatePackage, ProvedTransferPrivatePackage, TransferPrivatePackageInputs,
+};
+pub use transfer_public::{
+    prepare_transfer_public, prove_transfer_public, MainnetTransferPublicProofKeys,
+    PreparedTransferPublicPackage, ProvedTransferPublicPackage, TransferPublicPackageInputs,
 };
 
 /// The program address point (`ProgramID::to_address`):

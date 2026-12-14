@@ -7,10 +7,10 @@ use bu_core::ct::{ct_eq, ct_is_zero_slice, ct_zeroize};
 use bu_core::hash::{hmac_sha256, sha256};
 use bu_curves::curve::{bls12_377::Fr, traits::CurvePoint};
 use bu_varuna::aleo::api::{
-    prepare_proving_key, required_prover_g1_powers, AleoMode, AleoParams, AleoProvingKey,
-    AleoVersion,
+    prepare_proving_key, prove_with_key, required_prover_g1_powers, AleoMode, AleoParams,
+    AleoProvingKey, AleoVersion,
 };
-use bu_varuna::aleo::codec::AleoVerifyingKey;
+use bu_varuna::aleo::codec::{sonic_proof_to_bytes, AleoVerifyingKey};
 use bu_varuna::aleo::kzg::Commitment;
 
 use crate::builder::{BuiltCircuit, ExecError};
@@ -100,6 +100,64 @@ impl ProvedPackage {
 
 pub(super) fn hiding_capacity(circuit: &BuiltCircuit) -> Result<usize, ExecError> {
     required_prover_g1_powers(AleoMode::Hiding, &circuit.r1cs).map_err(|_| ExecError::InvalidLength)
+}
+
+pub(super) fn single_execution_public_fee_capacity(
+    main: &BuiltCircuit,
+    fee: &BuiltCircuit,
+) -> Result<usize, ExecError> {
+    Ok(hiding_capacity(main)?.max(hiding_capacity(fee)?))
+}
+
+pub(super) struct SingleExecutionPublicFeeKeys {
+    main: AleoVerifyingKey,
+    fee: AleoVerifyingKey,
+}
+
+impl SingleExecutionPublicFeeKeys {
+    pub(super) fn from_verifier_bytes(
+        main: &[u8],
+        fee: &[u8],
+        main_pin: &VerifierPin,
+    ) -> Result<Self, ExecError> {
+        let main = checked_verifier(main, main_pin)?;
+        let fee = checked_verifier(fee, &FEE_PIN)?;
+        constraint(main.id != fee.id)?;
+        Ok(Self { main, fee })
+    }
+
+    pub(super) fn prove(
+        &self,
+        params: &AleoParams,
+        main: BuiltCircuit,
+        fee: BuiltCircuit,
+        (execution_seed, fee_seed): (ProofSeed, ProofSeed),
+    ) -> Result<(Vec<u8>, Vec<u8>), ExecError> {
+        if params.powers_g1.len() < single_execution_public_fee_capacity(&main, &fee)? {
+            return Err(ExecError::InvalidLength);
+        }
+        // Complete both commitment checks before starting either proof.
+        let main_key = prepare_pinned_proving_key(params, &main, &self.main)?;
+        let fee_key = prepare_pinned_proving_key(params, &fee, &self.fee)?;
+
+        let execution_proof =
+            prove_with_key(&main_key, &main.assignment, Some(execution_seed.as_bytes()))
+                .map_err(|_| ExecError::ConstraintUnsatisfied)?;
+        drop(main_key);
+        drop(execution_seed);
+        drop(main);
+        let fee_proof = prove_with_key(&fee_key, &fee.assignment, Some(fee_seed.as_bytes()))
+            .map_err(|_| ExecError::ConstraintUnsatisfied)?;
+        drop(fee_key);
+        drop(fee_seed);
+        drop(fee);
+
+        let execution_proof =
+            sonic_proof_to_bytes(&execution_proof.proof, true).map_err(|_| ExecError::Parse)?;
+        let fee_proof =
+            sonic_proof_to_bytes(&fee_proof.proof, true).map_err(|_| ExecError::Parse)?;
+        Ok((execution_proof, fee_proof))
+    }
 }
 
 pub(super) struct ProofSeed([u8; 32]);
