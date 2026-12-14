@@ -61,3 +61,19 @@ jobs:
           set -o pipefail
           cargo +stable run --release --locked -- join | tee join-bridge.log
           grep -Fx 'Mainnet join bridge transaction, execution and fee verified' join-bridge.log
+
+  split-bridge:
+    if: ${{ contains(github.event.head_commit.message, '[test-split-bridge]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify the canonical sole-split bridge transaction with snarkVM
+        working-directory: ci/aleo/conversion-bridge-proof
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo +stable run --release --locked -- split | tee split-bridge.log
+          grep -Fx 'Mainnet sole-split bridge execution proof and fee-absent transaction verified' split-bridge.log

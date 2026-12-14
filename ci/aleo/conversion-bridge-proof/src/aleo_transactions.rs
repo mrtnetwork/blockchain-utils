@@ -1,16 +1,19 @@
-//! V1 inputs for canonical Mainnet credits transactions with a public fee.
+//! V1 inputs for canonical Mainnet credits transactions.
 //!
 //! Transfers read `1u8 || account_seed || recipient || amount || priority_fee ||
 //! main_nonce || fee_nonce || trusted_global_root`, followed by one record and
 //! path for a record spend. Join reads `1u8 || account_seed || priority_fee ||
 //! main_nonce || fee_nonce || trusted_global_root`, followed by the two records
 //! and their respective paths in request order.
+//! A sole split reads `1u8 || account_seed || amount || request_nonce ||
+//! trusted_global_root`, followed by one record and path.
 //!
 //! Fields and compressed x-coordinates use 32-byte LE. Amounts and priority fees
 //! use u64 LE. Each record spend is `record_version_u8 || owner || record_nonce ||
 //! record_balance_u64_le || state_path` with `StatePathValue::to_bytes_le`.
 //! The verifier pack concatenates the exact versioned Mainnet operation artifact,
-//! the V1 inclusion artifact for record spends, and the public fee artifact.
+//! the V1 inclusion artifact for record spends, and the public fee artifact
+//! for operations that pay a separate public fee.
 //! The separate, required entropy carries 32 cryptographically random bytes.
 
 use alloc::vec::Vec;
@@ -19,11 +22,12 @@ use bu_curves::curve::{bls12_377::Fr, edwards_bls12::EdwardsBls12Point, CurvePoi
 use bu_exec::builder::ExecError;
 use bu_exec::credits_record::{CreditsPlaintextRecord, CreditsRecordVersion};
 use bu_exec::package::{
-    prepare_join, prepare_private_to_public, prepare_public_to_private, prepare_transfer_private,
-    prove_join, prove_private_to_public, prove_public_to_private, prove_transfer_private,
-    JoinPackageInputs, MainnetJoinProofKeys, MainnetPrivateToPublicProofKeys,
-    MainnetPublicToPrivateProofKeys, MainnetTransferPrivateProofKeys, PrivateToPublicPackageInputs,
-    PublicToPrivatePackageInputs, TransferPrivatePackageInputs,
+    prepare_join, prepare_private_to_public, prepare_public_to_private, prepare_split,
+    prepare_transfer_private, prove_join, prove_private_to_public, prove_public_to_private,
+    prove_split, prove_transfer_private, JoinPackageInputs, MainnetJoinProofKeys,
+    MainnetPrivateToPublicProofKeys, MainnetPublicToPrivateProofKeys, MainnetSplitProofKeys,
+    MainnetTransferPrivateProofKeys, PrivateToPublicPackageInputs, PublicToPrivatePackageInputs,
+    SplitPackageInputs, TransferPrivatePackageInputs,
 };
 use bu_exec::state_path::{StatePathValue, STATE_PATH_WIRE_BYTES};
 use bu_varuna::aleo::api::{AleoParams, AleoVersion};
@@ -36,6 +40,7 @@ const U64_BYTES: usize = 8;
 const VERIFIER_BYTES: usize = 673;
 const COMMON_INPUT_BYTES: usize = 1 + 5 * FIELD_BYTES + 2 * U64_BYTES;
 const JOIN_PREFIX_BYTES: usize = 1 + 4 * FIELD_BYTES + U64_BYTES;
+const SPLIT_PREFIX_BYTES: usize = 1 + 3 * FIELD_BYTES + U64_BYTES;
 const RECORD_INPUT_BYTES: usize = 1 + 2 * FIELD_BYTES + U64_BYTES + STATE_PATH_WIRE_BYTES;
 
 #[derive(Clone, Copy)]
@@ -44,6 +49,7 @@ pub(super) enum Operation {
     PublicToPrivate,
     TransferPrivate,
     Join,
+    Split,
 }
 
 impl Operation {
@@ -59,6 +65,7 @@ impl Operation {
             }
             Self::PublicToPrivate => (COMMON_INPUT_BYTES, 2),
             Self::Join => (JOIN_PREFIX_BYTES + 2 * RECORD_INPUT_BYTES, 3),
+            Self::Split => (SPLIT_PREFIX_BYTES + RECORD_INPUT_BYTES, 2),
         };
         if inputs != input_size
             || verifiers != verifier_count * VERIFIER_BYTES
@@ -200,6 +207,39 @@ impl JoinInputs {
     }
 }
 
+struct SplitInputs {
+    private_key: AleoPrivateKey,
+    amount: u64,
+    request_nonce: Fr,
+    expected_global_state_root: Fr,
+    record: CreditsPlaintextRecord,
+    state_path: StatePathValue,
+}
+
+impl SplitInputs {
+    fn decode(packet: &mut Packet<'_>) -> Result<Self, TransactionError> {
+        packet.check_version()?;
+        let seed = packet.read()?;
+        let amount = packet.integer()?;
+        let request_nonce = packet.field()?;
+        let expected_global_state_root = packet.field()?;
+        if request_nonce.is_zero() || expected_global_state_root.is_zero() {
+            return Err(TransactionError::Parse);
+        }
+        let private_key =
+            AleoPrivateKey::from_seed_le(seed).map_err(|_| TransactionError::Parse)?;
+        let (record, state_path) = packet.record_spend()?;
+        Ok(Self {
+            private_key,
+            amount,
+            request_nonce,
+            expected_global_state_root,
+            record,
+            state_path,
+        })
+    }
+}
+
 fn validate_request_fields(
     main_nonce: &Fr,
     fee_nonce: &Fr,
@@ -324,6 +364,23 @@ pub(super) fn prove_transaction(
             })
             .map_err(input_error)?;
             prove_join(package, params, &keys, entropy)
+                .and_then(|proved| proved.transaction_wire())
+                .map_err(|_| TransactionError::Prove)
+        }
+        Operation::Split => {
+            let input = SplitInputs::decode(&mut packet)?;
+            let keys = MainnetSplitProofKeys::from_verifier_bytes(main, remaining_verifiers)
+                .map_err(|_| TransactionError::Parse)?;
+            let package = prepare_split(&SplitPackageInputs {
+                private_key: &input.private_key,
+                record: &input.record,
+                amount: input.amount,
+                request_nonce: input.request_nonce,
+                state_path: &input.state_path,
+                expected_global_state_root: input.expected_global_state_root,
+            })
+            .map_err(input_error)?;
+            prove_split(package, params, &keys, entropy)
                 .and_then(|proved| proved.transaction_wire())
                 .map_err(|_| TransactionError::Prove)
         }

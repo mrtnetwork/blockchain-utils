@@ -50,3 +50,7 @@ pub fn prepare_join(inputs: &JoinPackageInputs<'_>) -> Result<PreparedJoinPackag
     let program = CREDITS_PROGRAM.get().ok_or(ExecError::InvalidScope)?;
     baseline_exec::package::prepare_join(inputs, program)
 }
+
+pub use baseline_exec::package::{
+    prepare_split, prove_split, MainnetSplitProofKeys, SplitPackageInputs,
+};

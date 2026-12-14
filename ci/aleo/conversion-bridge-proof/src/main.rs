@@ -31,6 +31,13 @@ mod private_transfer;
 #[path = "../../public-private-proof/src/reference.rs"]
 #[allow(dead_code)]
 mod public_private;
+#[path = "../../split-proof/src"]
+mod split_fixture {
+    #[allow(dead_code)]
+    pub(super) mod official;
+    #[allow(dead_code)]
+    pub(super) mod reference;
+}
 #[path = "../../inclusion-proof/src/support.rs"]
 #[allow(dead_code)]
 mod support;
@@ -62,7 +69,7 @@ fn main() -> Result<()> {
     ensure!(
         matches!(
             case.as_str(),
-            "private-to-public" | "public-to-private" | "transfer-private" | "join"
+            "private-to-public" | "public-to-private" | "transfer-private" | "join" | "split"
         ),
         "unknown transaction case"
     );
@@ -81,6 +88,13 @@ fn main() -> Result<()> {
         "join" => {
             join(&process)?;
             println!("Mainnet join bridge transaction, execution and fee verified");
+            return Ok(());
+        }
+        "split" => {
+            split(&process)?;
+            println!(
+                "Mainnet sole-split bridge execution proof and fee-absent transaction verified"
+            );
             return Ok(());
         }
         _ => unreachable!(),
@@ -250,6 +264,37 @@ fn join(process: &Process<N>) -> Result<()> {
         &fee.to_bytes_le()?,
         &wire,
     )?;
+    Ok(())
+}
+
+fn split(process: &Process<N>) -> Result<()> {
+    use split_fixture::{official, reference};
+
+    let fixture = reference::fixture(process)?;
+    let root = reference::trusted_global_state_root()?;
+    ensure!(root.ct_eq(&reference::field(&fixture.path.global_state_root())?) == 1);
+    let mut packet = vec![1];
+    push_field(&mut packet, Fr::one());
+    packet.extend_from_slice(&reference::AMOUNT.to_le_bytes());
+    push_field(&mut packet, reference::request_nonce()?);
+    push_field(&mut packet, root);
+    ensure!(packet.len() == 105);
+    packet.push(1);
+    packet.extend_from_slice(&fixture.owner.to_bytes_le()?);
+    packet.extend_from_slice(&fixture.record.nonce().to_bytes_le()?);
+    packet.extend_from_slice(&reference::BALANCE.to_le_bytes());
+    packet.extend_from_slice(&fixture.path.to_bytes_le()?);
+    ensure!(packet.len() == 2626);
+
+    let keys = official::verifiers(process, &fixture)?;
+    let verifiers = [keys.split_bytes, keys.inclusion_bytes];
+    let wire = run_bridge(Operation::Split, packet, &verifiers, official::G1_CAPACITY)?;
+    ensure!(wire.len() == 2232);
+    let transaction: Transaction<N> = canonical(&wire)?;
+    let Transaction::Execute(_, _, execution, None) = transaction else {
+        anyhow::bail!("expected the sole-split bridge transaction with an absent fee");
+    };
+    official::verify_package(process, &fixture, &execution.to_bytes_le()?, &wire)?;
     Ok(())
 }
 
