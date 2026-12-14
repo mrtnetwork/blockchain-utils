@@ -62,3 +62,15 @@ jobs:
       - name: Verify a synthetic V1 inclusion proof with snarkVM
         working-directory: ci/aleo/inclusion-proof
         run: cargo +stable run --release --locked
+
+  transfer-oracle:
+    if: ${{ contains(github.event.head_commit.message, '[test-transfer]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Compare credits transfer with snarkVM
+        working-directory: ci/aleo/transfer-private-to-public-oracle
+        run: cargo +stable run --locked --release

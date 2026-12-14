@@ -16,6 +16,8 @@ use crate::elligator2::elligator2_encode;
 use crate::poseidon::{domain_fr_from_bytes, hash_many_psd, hash_to_scalar_psd2};
 use crate::values::CGroup;
 
+pub(crate) const SERIAL_NUMBER_DOMAIN: &[u8] = b"AleoSerialNumber0";
+
 
 
 
@@ -40,7 +42,7 @@ pub fn serial_number_from_gamma(
     gamma: &CGroup,
     commitment: &CField,
 ) -> Result<CField, ExecError> {
-    let domain = b.constant(domain_fr_from_bytes(b"AleoSerialNumber0"));
+    let domain = b.constant(domain_fr_from_bytes(SERIAL_NUMBER_DOMAIN));
     let cofactor_gamma = gamma.mul_by_cofactor(b)?;
     let sn_nonce = hash_to_scalar_psd2(b, &[domain.clone(), cofactor_gamma.to_x_coordinate()])?;
     let mut bits = b.field_to_bits_le(&domain)?;

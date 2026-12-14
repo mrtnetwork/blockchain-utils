@@ -715,4 +715,19 @@ impl CU64 {
         b.enforce_equal(&computed, &witness.to_field(b))?;
         Ok(witness)
     }
+    /// Checked subtraction using the 65-bit unsigned difference and carry.
+    pub fn sub_checked(&self, b: &mut Builder, other: &CU64) -> Result<CU64, ExecError> {
+        if self.is_constant() && other.is_constant() {
+            let difference = self.value().checked_sub(other.value()).ok_or(ExecError::Overflow)?;
+            return Ok(CU64::new_constant(b, difference));
+        }
+
+        // a + !b + 1 == a - b + 2^64. Its high bit is one exactly when a >= b.
+        let limit = b.constant(Fr::from_u64(u64::MAX).add(&Fr::one()));
+        let difference = self.to_field(b).sub(&other.to_field(b)).add(&limit);
+        let mut bits_le = b.field_to_lower_bits_le(&difference, 65)?;
+        let carry = bits_le.pop().ok_or(ExecError::InvalidLength)?;
+        b.enforce_equal(&carry.to_field(), &b.one())?;
+        Ok(Self { bits_le })
+    }
 }

@@ -47,3 +47,9 @@ pub use state_path::{
     TRANSACTIONS_DEPTH,
 };
 pub use values::{g_scalar_multiply, CAddress, CGroup, CScalar, CU64};
+pub mod credits_record;
+pub mod interpreter;
+pub mod request;
+pub mod response;
+pub mod transfer_private_to_public;
+pub use transfer_private_to_public::build_transfer_private_to_public;

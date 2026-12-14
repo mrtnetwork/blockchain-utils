@@ -1,0 +1,23 @@
+[package]
+name = "aleo-transfer-private-to-public-oracle"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "=1.0.105"
+bu-curves = { path = "../crates/bu-curves" }
+bu-exec = { path = "../crates/bu-exec" }
+bu-varuna = { path = "../crates/bu-varuna" }
+parking_lot = "=0.12.5"
+rand = "=0.10.5"
+snarkvm-algorithms = "=4.12.0"
+snarkvm-circuit = "=4.12.0"
+snarkvm-console-account = "=4.12.0"
+snarkvm-console-network = "=4.12.0"
+snarkvm-console-program = "=4.12.0"
+snarkvm-fields = "=4.12.0"
+snarkvm-synthesizer-process = "=4.12.0"
+snarkvm-utilities = "=4.12.0"
