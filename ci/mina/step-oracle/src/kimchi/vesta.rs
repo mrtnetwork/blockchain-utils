@@ -505,8 +505,9 @@ pub fn verify_opening(
     evalscale: &Fp,
     sponge: &mut FqSponge,
 ) -> Result<bool> {
-    let rounds = srs.g.len().trailing_zeros() as usize;
-    if opening.lr.len() != rounds {
+    let width = srs.g.len();
+    let rounds = opening.lr.len();
+    if !width.is_power_of_two() || rounds != width.trailing_zeros() as usize {
         return Err(KimchiError::InvalidLength);
     }
     sponge.absorb_fr(&[shift_scalar(combined_inner_product)]);
@@ -526,10 +527,13 @@ pub fn verify_opening(
 
     let b0 = b_poly(&chals, zeta).add(&evalscale.mul(&b_poly(&chals, zeta_omega)));
     let s = b_poly_coefficients(&chals);
+    if s.len() != width {
+        return Err(KimchiError::InvalidLength);
+    }
 
     // sg must equal <s, g>.
     let s_scalars: Vec<bu_curves::curve::vesta::Scalar> = s.iter().map(fp_to_scalar).collect();
-    let expected_sg = vesta_msm_prefix(srs, &s_scalars);
+    let expected_sg = vesta::pippenger_msm(&srs.g, &s_scalars);
     if expected_sg != opening.sg {
         return Ok(false);
     }
@@ -555,12 +559,4 @@ pub fn verify_opening(
         .mul_vartime(&fp_to_scalar(&opening.z1))
         .add_vartime(&srs.h.mul_vartime(&fp_to_scalar(&opening.z2)));
     Ok(lhs == rhs)
-}
-
-fn vesta_msm_prefix(
-    srs: &VestaSrs,
-    scalars: &[bu_curves::curve::vesta::Scalar],
-) -> VestaPoint {
-    let n = core::cmp::min(srs.g.len(), scalars.len());
-    vesta::pippenger_msm(&srs.g[..n], &scalars[..n])
 }
