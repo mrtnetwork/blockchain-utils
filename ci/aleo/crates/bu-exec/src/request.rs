@@ -404,13 +404,10 @@ fn check_private_input_id(
 ) -> Result<CBool, ExecError> {
     let input_index = b.constant(Fr::from_u64(index as u64));
     let view_key = hash_psd4(b, &[function_id.clone(), tvk.clone(), input_index])?;
-    let count = match input {
-        InjectedInput::Address(_) | InjectedInput::Field(_) => 2,
-        InjectedInput::U64(_) => 1,
-    };
-    // Reference encryption derives the stream before decomposing and packing the literal.
-    let randomizers = encryption_randomizers(b, &view_key, count)?;
+    // The reference counts fields by serializing the literal before deriving the stream.
+    // Packing the resulting bits is a free linear combination for each 252-bit chunk.
     let fields = input.to_fields(b)?;
+    let randomizers = encryption_randomizers(b, &view_key, fields.len())?;
     if fields.len() != randomizers.len() {
         return Err(ExecError::InvalidLength);
     }
@@ -575,6 +572,7 @@ pub fn build_request(b: &mut Builder, inp: &RequestInputs) -> Result<RequestCirc
 }
 
 /// Builds the request segment for credits calls with owned records or plaintext.
+/// Duplicate record serial numbers are rejected before allocating circuit values.
 pub fn build_credits_request(
     b: &mut Builder,
     request: &CreditsRequestInputs,
@@ -582,6 +580,19 @@ pub fn build_credits_request(
     // snarkVM Network::MAX_INPUTS for an Aleo transition.
     if request.inputs.len() > 16 {
         return Err(ExecError::InvalidLength);
+    }
+    let mut serial_numbers: Vec<Fr> = Vec::new();
+    for input in &request.inputs {
+        if let CreditsRequestInput::Record(record) = input {
+            let serial_number = record.id.serial_number;
+            if serial_numbers
+                .iter()
+                .any(|seen| seen.ct_eq(&serial_number) == 1)
+            {
+                return Err(ExecError::ConstraintUnsatisfied);
+            }
+            serial_numbers.push(serial_number);
+        }
     }
     let auth = &request.authorization;
     for point in [

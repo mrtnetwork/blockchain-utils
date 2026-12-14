@@ -97,6 +97,7 @@ dependencies = [
  "snarkvm-console-program",
  "snarkvm-fields",
  "snarkvm-synthesizer-process",
+ "snarkvm-synthesizer-program",
  "snarkvm-utilities",
 ]
 

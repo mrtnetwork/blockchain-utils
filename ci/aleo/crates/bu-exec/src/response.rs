@@ -172,6 +172,31 @@ pub fn response_future_output_id(
     Ok(out_public)
 }
 
+/// Allocates a credits record's ID using the cast destination register.
+pub(crate) fn response_credits_record_id(
+    b: &mut Builder,
+    request: &RequestCircuit<InjectedCreditsRequestInput>,
+    record: &CCreditsRecord,
+    register: u64,
+) -> Result<CCreditsRecordOutputId, ExecError> {
+    record
+        .to_output_id(b, &request.tvk, register, &request.signer)?
+        .allocate_public(b)
+}
+
+/// Allocates both credits record IDs in the order of the function outputs.
+pub(crate) fn response_two_credits_record_ids(
+    b: &mut Builder,
+    request: &RequestCircuit<InjectedCreditsRequestInput>,
+    outputs: [(&CCreditsRecord, u64); 2],
+) -> Result<[CCreditsRecordOutputId; 2], ExecError> {
+    let [(first, first_register), (second, second_register)] = outputs;
+    Ok([
+        response_credits_record_id(b, request, first, first_register)?,
+        response_credits_record_id(b, request, second, second_register)?,
+    ])
+}
+
 /// Allocates the IDs of a credits record followed by a finalize future.
 pub(crate) fn response_record_then_future_ids(
     b: &mut Builder,
@@ -180,9 +205,7 @@ pub(crate) fn response_record_then_future_ids(
     record_register: u64,
     future: &CFuture,
 ) -> Result<(CCreditsRecordOutputId, CField), ExecError> {
-    let record_output_id = record
-        .to_output_id(b, &request.tvk, record_register, &request.signer)?
-        .allocate_public(b)?;
+    let record_output_id = response_credits_record_id(b, request, record, record_register)?;
     let future_output_id = response_future_output_id(
         b,
         &request.function_id,

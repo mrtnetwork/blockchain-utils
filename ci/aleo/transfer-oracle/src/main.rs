@@ -4,12 +4,15 @@ use bu_curves::curve::{
     edwards_bls12::{EdwardsBls12Point, EdwardsBls12Scalar},
 };
 use bu_exec::credits_record::{CreditsRecordInputId, CreditsRecordVersion};
+use bu_exec::program::{parse_program, Program};
+use bu_exec::request::RequestInputs;
 use bu_exec::request::{
     CInputValue, CreditsRecordInput, CreditsRequestInput, CreditsRequestInputs,
     RequestAuthorization,
 };
 use bu_exec::{
-    build_transfer_private, build_transfer_private_to_public, build_transfer_public_to_private,
+    build_fee_private, build_fee_public, build_join, build_split, build_transfer_private,
+    build_transfer_private_to_public, build_transfer_public, build_transfer_public_to_private,
     compute_function_id_value, Builder,
 };
 use rand::{rngs::StdRng, SeedableRng};
@@ -24,6 +27,7 @@ use snarkvm_console_program::{
     Value, ValueType, U64, U8,
 };
 use snarkvm_synthesizer_process::{Assignments, CallStack, Process};
+use snarkvm_synthesizer_program::Program as ReferenceProgram;
 use snarkvm_utilities::ToBytes;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -37,6 +41,11 @@ enum Transfer {
     PrivateToPublic,
     PublicToPrivate,
     Private,
+    Join,
+    Split,
+    FeePrivate,
+    Public,
+    FeePublic,
 }
 
 impl Transfer {
@@ -45,6 +54,11 @@ impl Transfer {
             Self::PrivateToPublic => "transfer_private_to_public",
             Self::PublicToPrivate => "transfer_public_to_private",
             Self::Private => "transfer_private",
+            Self::Join => "join",
+            Self::Split => "split",
+            Self::FeePrivate => "fee_private",
+            Self::Public => "transfer_public",
+            Self::FeePublic => "fee_public",
         }
     }
 
@@ -53,10 +67,20 @@ impl Transfer {
             Self::PrivateToPublic => &["credits.record", "address.public", "u64.public"],
             Self::PublicToPrivate => &["address.private", "u64.public"],
             Self::Private => &["credits.record", "address.private", "u64.private"],
+            Self::Join => &["credits.record", "credits.record"],
+            Self::Split => &["credits.record", "u64.private"],
+            Self::FeePrivate => &["credits.record", "u64.public", "u64.public", "field.public"],
+            Self::Public => &["address.public", "u64.public"],
+            Self::FeePublic => &["u64.public", "u64.public", "field.public"],
         }
     }
 
-    fn allocate(self, builder: &mut Builder, request: &CreditsRequestInputs) -> Result<[usize; 3]> {
+    fn allocate(
+        self,
+        builder: &mut Builder,
+        program: &Program,
+        request: &CreditsRequestInputs,
+    ) -> Result<[usize; 3]> {
         let segments = match self {
             Self::PrivateToPublic => build_transfer_private_to_public(builder, request)
                 .map(|circuit| circuit.segment_constraints),
@@ -65,9 +89,49 @@ impl Transfer {
             Self::Private => {
                 build_transfer_private(builder, request).map(|circuit| circuit.segment_constraints)
             }
+            Self::Join => build_join(builder, request).map(|circuit| circuit.segment_constraints),
+            Self::Split => build_split(builder, request).map(|circuit| circuit.segment_constraints),
+            Self::FeePrivate => {
+                build_fee_private(builder, request).map(|circuit| circuit.segment_constraints)
+            }
+            Self::Public => build_transfer_public(builder, program, &public_request(request)?)
+                .map(|circuit| circuit.segment_constraints),
+            Self::FeePublic => build_fee_public(builder, program, &public_request(request)?)
+                .map(|circuit| circuit.segment_constraints),
         };
         segments.map_err(|err| anyhow!("BU transfer build failed: {err}"))
     }
+}
+
+fn public_request(credits: &CreditsRequestInputs) -> Result<RequestInputs> {
+    let (inputs, input_ids) = credits
+        .inputs
+        .iter()
+        .map(|argument| match argument {
+            CreditsRequestInput::Public { value, id } => Ok((value.clone(), *id)),
+            _ => anyhow::bail!("non-public argument in public operation"),
+        })
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .unzip();
+    let auth = &credits.authorization;
+    Ok(RequestInputs {
+        inputs,
+        input_ids,
+        signer: auth.signer,
+        parent: auth.parent,
+        tpk: auth.tpk,
+        challenge: auth.challenge,
+        response: auth.response,
+        pk_sig: auth.pk_sig,
+        pr_sig: auth.pr_sig,
+        sk_tag: auth.sk_tag,
+        tvk: auth.tvk,
+        tcm: auth.tcm,
+        scm: auth.scm,
+        is_root: auth.is_root,
+        function_id: auth.function_id,
+    })
 }
 
 fn bu_fr(field: &impl ToBytes) -> Result<Fr> {
@@ -187,24 +251,43 @@ fn fixture(
     let account = PrivateKey::<N>::try_from(Field::from_u64(1))?;
     let owner = Address::try_from(&account)?;
     let recipient = Address::try_from(&PrivateKey::<N>::try_from(Field::from_u64(2))?)?;
-    let nonce = Group::<N>::generator().double();
-    let balance = 1000;
-    let amount = 250;
     let mut inputs = Vec::with_capacity(input_types.len());
-    if let Some(version) = record_version {
-        let entry = Entry::Private(Plaintext::from(Literal::U64(U64::new(balance))));
-        let record = Record::<N, Plaintext<N>>::from_plaintext(
-            Owner::Private(Plaintext::from(Literal::Address(owner))),
-            [("microcredits".parse()?, entry)].into_iter().collect(),
-            nonce,
-            U8::new(version as u8),
-        )?;
-        inputs.push(Value::Record(record));
+    let mut nonce = Group::<N>::generator();
+    let mut next_amount = 250;
+    for name in transfer.input_types() {
+        let input = match *name {
+            "credits.record" => {
+                let version = record_version.context("record version missing")?;
+                nonce = nonce.double();
+                let balance = if matches!(transfer, Transfer::Split) {
+                    20_000
+                } else {
+                    1000
+                };
+                let entry = Entry::Private(Plaintext::from(Literal::U64(U64::new(balance))));
+                let record = Record::<N, Plaintext<N>>::from_plaintext(
+                    Owner::Private(Plaintext::from(Literal::Address(owner))),
+                    [("microcredits".parse()?, entry)].into_iter().collect(),
+                    nonce,
+                    U8::new(version as u8),
+                )?;
+                Value::Record(record)
+            }
+            "address.public" | "address.private" => {
+                Value::Plaintext(Plaintext::from(Literal::Address(recipient)))
+            }
+            "u64.public" | "u64.private" => {
+                let amount = next_amount;
+                next_amount = 37;
+                Value::Plaintext(Plaintext::from(Literal::U64(U64::new(amount))))
+            }
+            "field.public" => {
+                Value::Plaintext(Plaintext::from(Literal::Field(Field::from_u64(17))))
+            }
+            _ => anyhow::bail!("unsupported fixture argument"),
+        };
+        inputs.push(input);
     }
-    inputs.extend([
-        Value::Plaintext(Plaintext::from(Literal::Address(recipient))),
-        Value::Plaintext(Plaintext::from(Literal::U64(U64::new(amount)))),
-    ]);
     let request = Request::<N>::sign(
         &account,
         program_id,
@@ -228,12 +311,17 @@ fn fixture(
         .iter()
         .zip(request.input_ids())
         .map(|(input, id)| match (input, id) {
-            (Value::Record(_), InputID::Record(commitment, gamma, view_key, serial, tag)) => {
+            (Value::Record(record), InputID::Record(commitment, gamma, view_key, serial, tag)) => {
+                let Some(Entry::Private(Plaintext::Literal(Literal::U64(balance), ..))) =
+                    record.data().values().next()
+                else {
+                    anyhow::bail!("fixture credits balance missing");
+                };
                 Ok(CreditsRequestInput::Record(CreditsRecordInput {
                     owner: bu_point(*owner.to_group())?,
-                    nonce: bu_point(nonce)?,
+                    nonce: bu_point(*record.nonce())?,
                     version: record_version.context("record version missing")?,
-                    microcredits: balance,
+                    microcredits: **balance,
                     id: CreditsRecordInputId {
                         commitment: bu_fr(commitment)?,
                         gamma: bu_point(*gamma)?,
@@ -249,6 +337,7 @@ fn fixture(
                         CInputValue::Address(bu_point(*address.to_group())?)
                     }
                     Literal::U64(amount) => CInputValue::U64(**amount),
+                    Literal::Field(field) => CInputValue::Field(bu_fr(field)?),
                     _ => anyhow::bail!("unexpected plaintext type"),
                 };
                 match id {
@@ -306,6 +395,7 @@ fn normalized(terms: impl IntoIterator<Item = (usize, Fr)>) -> BTreeMap<usize, [
 
 fn compare(
     process: &Process<N>,
+    program: &Program,
     transfer: Transfer,
     version: Option<CreditsRecordVersion>,
 ) -> Result<()> {
@@ -350,7 +440,7 @@ fn compare(
     );
 
     let mut b = Builder::new();
-    let actual_segments = transfer.allocate(&mut b, &credits)?;
+    let actual_segments = transfer.allocate(&mut b, program, &credits)?;
     let built = b.finish();
     ensure!(
         actual_segments == segments,
@@ -369,29 +459,12 @@ fn compare(
         "assignment length differs"
     );
 
-    for (index, (expected, actual)) in reference
-        .public_inputs()
-        .iter()
-        .chain(reference.private_inputs().iter())
-        .zip(&built.assignment)
-        .enumerate()
-    {
-        let expected = bu_fr(&expected.index_value().1)?;
-        ensure!(
-            expected.ct_eq(actual) == 1,
-            "{} assignment slot {index} differs",
-            if index < num_public_total {
-                "public"
-            } else {
-                "private"
-            }
-        );
-    }
-
+    let mut mismatched = false;
     let mut offset = 0;
     for (segment, count) in SEGMENTS.into_iter().zip(segments) {
         let end = offset + count;
-        for index in offset..end {
+        let mut row_matches = true;
+        'rows: for index in offset..end {
             let row = &built.r1cs.constraints[index];
             for (side, (expected, actual)) in capture.constraints[index]
                 .iter()
@@ -404,17 +477,36 @@ fn compare(
                     .collect::<Result<Vec<_>>>()?;
                 let actual = normalized(actual.terms.iter().copied());
                 let expected = normalized(expected);
-                ensure!(
-                    expected == actual,
-                    "{segment} row {} (overall {index}) side {} differs",
-                    index - offset,
-                    ["A", "B", "C"][side]
-                );
+                if expected != actual {
+                    eprintln!("{label}: {segment} row {} (overall {index}), matrix {} differs ({} reference terms, {} BU terms)",
+                        index - offset, ["A", "B", "C"][side], expected.len(), actual.len());
+                    row_matches = false;
+                    mismatched = true;
+                    break 'rows;
+                }
             }
         }
-        println!("{label} {segment}: {count} identical rows");
+        if row_matches {
+            println!("{label} {segment}: {count} identical rows");
+        }
         offset = end;
     }
+
+    for (kind, expected, offset) in [
+        ("public", reference.public_inputs(), 0),
+        ("private", reference.private_inputs(), num_public_total),
+    ] {
+        for (index, value) in expected.iter().enumerate() {
+            let flat_index = index + offset;
+            let expected = bu_fr(&value.index_value().1)?;
+            if expected.ct_eq(&built.assignment[flat_index]) != 1 {
+                eprintln!("{label}: {kind} assignment slot {index} (overall {flat_index}) differs");
+                mismatched = true;
+                break;
+            }
+        }
+    }
+    ensure!(!mismatched, "matrix or assignment parity failed");
     ensure!(
         built.r1cs.is_satisfied(&built.assignment),
         "identical circuit and assignment are unsatisfied"
@@ -429,6 +521,8 @@ fn compare(
 
 fn main() -> Result<()> {
     let process = Process::<N>::load().map_err(|_| anyhow!("load the Mainnet process"))?;
+    let source = ReferenceProgram::<N>::credits()?.to_string();
+    let program = parse_program(&source).map_err(|err| anyhow!("parse credits program: {err}"))?;
     let mut failures = 0;
     for (transfer, version) in [
         (Transfer::PrivateToPublic, Some(CreditsRecordVersion::V0)),
@@ -436,8 +530,16 @@ fn main() -> Result<()> {
         (Transfer::PublicToPrivate, None),
         (Transfer::Private, Some(CreditsRecordVersion::V0)),
         (Transfer::Private, Some(CreditsRecordVersion::V1)),
+        (Transfer::Join, Some(CreditsRecordVersion::V0)),
+        (Transfer::Join, Some(CreditsRecordVersion::V1)),
+        (Transfer::Split, Some(CreditsRecordVersion::V0)),
+        (Transfer::Split, Some(CreditsRecordVersion::V1)),
+        (Transfer::FeePrivate, Some(CreditsRecordVersion::V0)),
+        (Transfer::FeePrivate, Some(CreditsRecordVersion::V1)),
+        (Transfer::Public, None),
+        (Transfer::FeePublic, None),
     ] {
-        if let Err(error) = compare(&process, transfer, version) {
+        if let Err(error) = compare(&process, &program, transfer, version) {
             failures += 1;
             eprintln!(
                 "{} with record version {version:?}: {error:#}",
@@ -445,6 +547,6 @@ fn main() -> Result<()> {
             );
         }
     }
-    ensure!(failures == 0, "{failures} transfer cases failed parity");
+    ensure!(failures == 0, "{failures} credits cases failed parity");
     Ok(())
 }

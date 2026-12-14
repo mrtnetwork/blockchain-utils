@@ -13,11 +13,12 @@ The independent matrix and official proof checks each use a locked Cargo
 workspace and synthetic inputs. The proof check loads public mainnet SRS parts
 through snarkVM and does not write proof artifacts.
 
-The transfer oracle compares transfer_private_to_public, transfer_public_to_private,
-and transfer_private against snarkVM 4.12.0. Transfers spending records exercise
-both V0 and V1 inputs.
-Each case checks the request, function, and response constraints, the complete
-assignment, and the public inputs.
+The credits oracle compares the four transfer functions, join, split, and both
+fees against snarkVM 4.12.0. Operations spending records exercise both V0 and
+V1 inputs. Join spends two distinct records. Each case checks the request,
+function, and response constraints, the complete assignment, and the public
+inputs. The public transfer and fee parse the program rendered by snarkVM
+at runtime.
 
 ```sh
 cargo run --locked --release --manifest-path transfer-oracle/Cargo.toml

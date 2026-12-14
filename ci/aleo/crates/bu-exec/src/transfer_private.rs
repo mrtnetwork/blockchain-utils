@@ -1,12 +1,12 @@
 //! Execution circuit for Mainnet's `credits.aleo/transfer_private`.
 
-use crate::bhp1024::compute_function_id_value;
 use crate::builder::{Builder, ExecError};
 use crate::credits_record::{CCreditsRecord, CCreditsRecordOutputId};
+use crate::credits_record_execution::{build_checked_credits_request, CreditsInputKind};
 use crate::request::{
-    build_credits_request, CInputValue, CreditsRequestInput, CreditsRequestInputs,
-    InjectedCreditsRequestInput, InjectedInput, RequestCircuit,
+    CreditsRequestInputs, InjectedCreditsRequestInput, InjectedInput, RequestCircuit,
 };
+use crate::response::response_two_credits_record_ids;
 
 const FUNCTION_NAME: &str = "transfer_private";
 const RECIPIENT_REGISTER: u64 = 4;
@@ -32,34 +32,14 @@ pub fn build_transfer_private(
     b: &mut Builder,
     inputs: &CreditsRequestInputs,
 ) -> Result<TransferPrivateCircuit, ExecError> {
-    if !matches!(
-        inputs.inputs.as_slice(),
-        [
-            CreditsRequestInput::Record(_),
-            CreditsRequestInput::Private {
-                value: CInputValue::Address(_),
-                ..
-            },
-            CreditsRequestInput::Private {
-                value: CInputValue::U64(_),
-                ..
-            }
-        ]
-    ) {
-        return Err(ExecError::InvalidLength);
-    }
-    let expected_function_id = compute_function_id_value(0, "credits", "aleo", FUNCTION_NAME);
-    if inputs
-        .authorization
-        .function_id
-        .ct_eq(&expected_function_id)
-        != 1
-    {
-        return Err(ExecError::ConstraintUnsatisfied);
-    }
-
+    use CreditsInputKind::{PrivateAddress, PrivateU64, Record};
     let request_start = b.num_constraints();
-    let request = build_credits_request(b, inputs)?;
+    let request = build_checked_credits_request(
+        b,
+        inputs,
+        FUNCTION_NAME,
+        &[Record, PrivateAddress, PrivateU64],
+    )?;
     let function_start = b.num_constraints();
     let [InjectedCreditsRequestInput::Record(record), InjectedCreditsRequestInput::Private(InjectedInput::Address(recipient)), InjectedCreditsRequestInput::Private(InjectedInput::U64(amount))] =
         request.inputs.as_slice()
@@ -84,18 +64,20 @@ pub fn build_transfer_private(
     )?;
 
     let response_start = b.num_constraints();
-    let recipient_id = recipient_record
-        .to_output_id(b, &request.tvk, RECIPIENT_REGISTER, &request.signer)?
-        .allocate_public(b)?;
-    let change_id = change_record
-        .to_output_id(b, &request.tvk, CHANGE_REGISTER, &request.signer)?
-        .allocate_public(b)?;
+    let output_ids = response_two_credits_record_ids(
+        b,
+        &request,
+        [
+            (&recipient_record, RECIPIENT_REGISTER),
+            (&change_record, CHANGE_REGISTER),
+        ],
+    )?;
 
     Ok(TransferPrivateCircuit {
         request,
         recipient_record,
         change_record,
-        output_ids: [recipient_id, change_id],
+        output_ids,
         segment_constraints: [
             function_start - request_start,
             response_start - function_start,
