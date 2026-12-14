@@ -1,161 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 use super::ahp::{verify_ahp_sonic, AhpSonicProof};
 use super::error::{AleoError, AleoResult};
 use super::kzg::{commit, Commitment, SonicVerifierKey};
@@ -167,12 +9,14 @@ use super::transcript::Transcript;
 
 
 use super::varuna_prover::{
-    augmented_skeleton, canonical_domains, index_circuit, prove_ahp_plain_transcript_indexed,
-    prove_ahp_zk_transcript_indexed, ProverCircuit,
+    augmented_skeleton, canonical_domains, canonical_prover_g1_capacity, index_circuit,
+    prove_ahp_plain_transcript_indexed,
+    prove_ahp_zk_transcript_indexed, required_hiding_mask_powers, ProverCircuit,
 };
 use bu_curves::curve::bls12_377::{Fr, G1Point, G2Point};
 use bu_curves::curve::traits::CurvePoint;
 
+use alloc::borrow::Cow;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -758,18 +602,28 @@ fn validate_verify_call(
 
 
 
-fn index_for_mode(r1cs: &R1cs, mode: AleoMode) -> AleoResult<ProverCircuit> {
+fn mode_r1cs(r1cs: &R1cs, mode: AleoMode) -> AleoResult<Cow<'_, R1cs>> {
     match mode {
-        AleoMode::Hiding => {
-            let skeleton = augmented_skeleton(r1cs);
-            let domains = canonical_domains(&skeleton)?;
-            index_circuit(&skeleton, &domains)
-        }
-        AleoMode::NonHiding => {
-            let domains = canonical_domains(r1cs)?;
-            index_circuit(r1cs, &domains)
-        }
+        AleoMode::Hiding => augmented_skeleton(r1cs).map(Cow::Owned),
+        AleoMode::NonHiding => Ok(Cow::Borrowed(r1cs)),
     }
+}
+
+fn index_for_mode(r1cs: &R1cs, mode: AleoMode) -> AleoResult<ProverCircuit> {
+    let indexed_r1cs = mode_r1cs(r1cs, mode)?;
+    let domains = canonical_domains(&indexed_r1cs)?;
+    index_circuit(&indexed_r1cs, &domains)
+}
+
+
+
+
+
+pub fn required_prover_g1_powers(mode: AleoMode, r1cs: &R1cs) -> AleoResult<usize> {
+    validate_circuit_shape(r1cs)?;
+    let indexed_r1cs = mode_r1cs(r1cs, mode)?;
+    let extension = (mode == AleoMode::Hiding).then_some(ALEO_EXTENSION_DEGREE);
+    canonical_prover_g1_capacity(&indexed_r1cs, extension)
 }
 
 
@@ -1347,8 +1201,14 @@ fn prepare_cached_inner(
 
 
 
-    if require_gamma && mode == AleoMode::Hiding && params.gamma_powers_g1.is_empty() {
-        return Err(AleoError::InvalidLength);
+    if require_gamma && mode == AleoMode::Hiding {
+        if params.gamma_powers_g1.is_empty() {
+            return Err(AleoError::InvalidLength);
+        }
+        let mask_powers = required_hiding_mask_powers(r1cs, ALEO_EXTENSION_DEGREE)?;
+        if params.powers_g1.len() < mask_powers {
+            return Err(AleoError::DegreeTooLarge);
+        }
     }
 
 

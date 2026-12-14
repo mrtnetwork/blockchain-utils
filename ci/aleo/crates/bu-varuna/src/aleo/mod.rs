@@ -1,54 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 pub mod error;
 pub mod domain;
 
@@ -114,7 +63,9 @@ pub use varuna_prover::prove_ahp_zk;
 pub use api::{prove, verify, AleoParams, AleoProveOutput, ALEO_EXTENSION_DEGREE};
 
 
-pub use api::{prove_mode, verify_mode, verify_with_index_commitments, AleoMode};
+pub use api::{
+    prove_mode, required_prover_g1_powers, verify_mode, verify_with_index_commitments, AleoMode,
+};
 
 pub use api::AleoVersion;
 

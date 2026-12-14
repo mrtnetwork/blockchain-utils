@@ -74,3 +74,15 @@ jobs:
       - name: Compare credits transfer with snarkVM
         working-directory: ci/aleo/transfer-oracle
         run: cargo +stable run --locked --release
+
+  mixed-proof:
+    if: ${{ contains(github.event.head_commit.message, '[test-mixed-proof]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify a private transfer and its record inclusion with snarkVM
+        working-directory: ci/aleo/mixed-proof
+        run: cargo +stable run --release --locked

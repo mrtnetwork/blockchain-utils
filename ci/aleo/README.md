@@ -23,3 +23,16 @@ at runtime.
 ```sh
 cargo run --locked --release --manifest-path transfer-oracle/Cargo.toml
 ```
+
+The proof harness sizes the authenticated public SRS with the BU prover and
+the official verifying key. It proves both local and global inclusion cases
+with distinct deterministic randomness for the synthetic fixtures.
+
+```sh
+cargo run --locked --release --manifest-path inclusion-proof/Cargo.toml
+cargo run --locked --release --manifest-path mixed-proof/Cargo.toml
+```
+
+The mixed proof pairs a private transfer with proof of inclusion for the
+same spent record. It orders circuits by the official circuit IDs and
+checks the proof and a tampered public input with snarkVM.

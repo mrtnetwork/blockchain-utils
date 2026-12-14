@@ -1,156 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 use super::ahp::{
     sonic_challenges, AhpChallenges, AhpCircuit, AhpClaims, AhpProof, AhpSonicProof,
     IndexPolys,
@@ -205,7 +52,6 @@ impl FrSampler {
         }
     }
 }
-
 
 
 
@@ -802,6 +648,58 @@ struct CanonicalSizes {
     k_sizes: [usize; 3],
 }
 
+const HIDING_VARIABLES: usize = 3;
+
+fn hiding_variable_count(num_variables: usize) -> AleoResult<usize> {
+    num_variables
+        .checked_add(HIDING_VARIABLES)
+        .ok_or(AleoError::InvalidLength)
+}
+
+fn canonical_variable_sizes(num_public: usize, num_variables: usize) -> AleoResult<(usize, usize)> {
+    let plain_publics = num_public
+        .checked_add(1)
+        .filter(|&n| n <= num_variables)
+        .ok_or(AleoError::InvalidLength)?;
+    let input_size = next_pow2(plain_publics).ok_or(AleoError::InvalidLength)?;
+    let padded_variables = input_size
+        .checked_add(num_variables - plain_publics)
+        .ok_or(AleoError::InvalidLength)?;
+    let variable_size = next_pow2(padded_variables)
+        .filter(|&n| n >= 2)
+        .ok_or(AleoError::InvalidLength)?;
+    Ok((input_size, variable_size))
+}
+
+fn mask_coefficient_count(variable_size: usize, extension_degree: usize) -> AleoResult<usize> {
+    variable_size
+        .checked_add(extension_degree)
+        .and_then(|size| size.checked_sub(1))
+        .and_then(|size| size.checked_mul(2))
+        .ok_or(AleoError::InvalidLength)
+}
+
+pub(crate) fn required_hiding_mask_powers(r1cs: &R1cs, extension_degree: usize) -> AleoResult<usize> {
+    let (_, variable_size) =
+        canonical_variable_sizes(r1cs.num_public, hiding_variable_count(r1cs.num_variables)?)?;
+    mask_coefficient_count(variable_size, extension_degree)
+}
+
+pub(crate) fn canonical_prover_g1_capacity(
+    r1cs: &R1cs,
+    extension_degree: Option<usize>,
+) -> AleoResult<usize> {
+    let sizes = canonical_sizes(r1cs)?;
+
+
+    let index_and_matrix_capacity = sizes.k_sizes.into_iter().max().unwrap_or(0);
+    let column_capacity = match extension_degree {
+        Some(degree) => mask_coefficient_count(sizes.c_size, degree)?,
+        None => sizes.c_size - 1,
+    };
+    Ok(index_and_matrix_capacity.max(sizes.r_size - 1).max(column_capacity))
+}
+
 
 
 
@@ -810,13 +708,8 @@ struct CanonicalSizes {
 
 fn canonical_sizes(r1cs: &R1cs) -> AleoResult<CanonicalSizes> {
 
-    if r1cs.num_variables == 0 {
-        return Err(AleoError::InvalidLength);
-    }
-    let input_plain_len = match r1cs.num_public.checked_add(1) {
-        Some(v) if v <= r1cs.num_variables => v,
-        _ => return Err(AleoError::InvalidLength),
-    };
+    let (input_size, c_size) = canonical_variable_sizes(r1cs.num_public, r1cs.num_variables)?;
+    let input_plain_len = r1cs.num_public + 1;
     for c in &r1cs.constraints {
         for lc in [&c.a, &c.b, &c.c] {
             if lc.terms.iter().any(|&(i, _)| i >= r1cs.num_variables) {
@@ -824,19 +717,7 @@ fn canonical_sizes(r1cs: &R1cs) -> AleoResult<CanonicalSizes> {
             }
         }
     }
-
-
-    let input_size = next_pow2(input_plain_len).ok_or(AleoError::InvalidLength)?;
     let r_size = next_pow2(r1cs.constraints.len().max(1)).ok_or(AleoError::InvalidLength)?;
-
-
-
-    let padded_plain_len = input_size + (r1cs.num_variables - input_plain_len);
-    let c_size = next_pow2(padded_plain_len.max(input_size)).ok_or(AleoError::InvalidLength)?;
-    if c_size < 2 {
-
-        return Err(AleoError::InvalidLength);
-    }
 
 
     let step = c_size / input_size;
@@ -943,8 +824,9 @@ pub(crate) fn canonical_domains(r1cs: &R1cs) -> AleoResult<CircuitDomains> {
 
 
 
-pub(crate) fn augmented_skeleton(r1cs: &R1cs) -> R1cs {
+pub(crate) fn augmented_skeleton(r1cs: &R1cs) -> AleoResult<R1cs> {
     let base = r1cs.num_variables;
+    let num_variables = hiding_variable_count(base)?;
     let mut a = LinearCombination::new();
     a.add_term(base, Fr::one());
     let mut b = LinearCombination::new();
@@ -953,11 +835,11 @@ pub(crate) fn augmented_skeleton(r1cs: &R1cs) -> R1cs {
     c.add_term(base + 2, Fr::one());
     let mut constraints = r1cs.constraints.clone();
     constraints.push(Constraint { a, b, c });
-    R1cs {
+    Ok(R1cs {
         num_public: r1cs.num_public,
-        num_variables: base + 3,
+        num_variables,
         constraints,
-    }
+    })
 }
 
 
@@ -2613,7 +2495,7 @@ fn index_zk_augmented(
                 return Err(AleoError::InvalidLength);
             }
         }
-        augmented_r1cs.push(augmented_skeleton(plain));
+        augmented_r1cs.push(augmented_skeleton(plain)?);
     }
 
     let mut circuits: Vec<ProverCircuit> = Vec::with_capacity(augmented_r1cs.len());
@@ -2660,7 +2542,7 @@ fn zk_setup_from_indexed(
         let plain_len = circuit
             .info
             .num_variables
-            .checked_sub(3)
+            .checked_sub(HIDING_VARIABLES)
             .filter(|&n| n > 0)
             .ok_or(AleoError::InvalidLength)?;
         for row in &assignments[idx] {
@@ -2684,7 +2566,7 @@ fn zk_setup_from_indexed(
     let (_, global_c, _) = global_sizes(indexed_list);
 
 
-    let mask_bound = 2 * global_c + 2 * extension_degree - 2;
+    let mask_bound = mask_coefficient_count(global_c, extension_degree)?;
     let mut mask_poly = alloc::vec![Fr::zero(); mask_bound.max(1)];
     for j in 1..mask_bound {
         mask_poly[j] = sampler.next_fr();
