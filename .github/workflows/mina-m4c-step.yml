@@ -1,0 +1,37 @@
+name: Archived Mina M4c Step verification
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  mina-m4c-step:
+    if: ${{ contains(github.event.head_commit.message, '[test-mina-m4c-step]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify the archived Mina M4c Step statement
+        working-directory: ci/mina/step-oracle
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_dir="$(mktemp -d "$RUNNER_TEMP/mina-m4c-step.XXXXXXXX")"
+          stdout="$run_dir/stdout"
+          trap 'rm -f -- "$stdout"; rmdir -- "$run_dir"' EXIT
+          cargo +stable run --offline --locked --release > "$stdout"
+          cat "$stdout"
+          if ! cmp -s "$stdout" - <<'EXPECTED'
+          Authenticated archived Mina M4c Step proof, key and public input
+          Verified archived Mina M4c Step proof with the reference transcript
+          Rejected missing and altered Mina M4c Step public inputs
+          EXPECTED
+          then
+            echo 'Expected exactly three archived Mina M4c Step verification markers' >&2
+            exit 1
+          fi

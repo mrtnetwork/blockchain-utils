@@ -1,0 +1,14 @@
+[package]
+name = "bu-curves"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+bu-core = { path = "../bu-core", default-features = false }
+
+[features]
+default = []
+alloc = ["bu-core/alloc"]
+std = ["alloc", "bu-core/std"]

@@ -1,0 +1,26 @@
+NOTICE — Mina M4c Step verification projection
+
+MIT: Original repository material is Copyright (c) 2026 Mrtnetwork.
+The original MIT license text is in LICENSE-MIT.
+
+Apache-2.0: The blockchain-utils repository NOTICE identifies o1-labs
+proof-systems, OCaml Mina, and o1js v3.1.0 among the upstream sources of
+the attributed Mina/Pickles/Kimchi residuals. Attribution is retained for
+these projected sections from the original locations.
+
+- §2 item 3, crates/bu-kimchi/src/pickles/wrap.rs:
+  Step index field ordering and digest helpers and their sizing constants,
+  retained in step-oracle/src/pickles/step_index.rs.
+- §2 item 6, crates/bu-kimchi/src/pickles/command_witness.rs and
+  its tests.rs: the exact Step verifier trace, wire conversion and
+  archived verification test body and fixture support, retained in
+  step-oracle/src/pickles/command_witness.rs and archive_verifier.rs.
+- §2 item 10, crates/bu-kimchi/src/kimchi/vesta.rs:
+  retained Vesta reference SRS, verified transcript and IPA verification
+  excerpts, in step-oracle/src/kimchi/vesta.rs.
+
+- §2 item 12, crates/bu-curves/src/curve/vesta/mod.rs:
+  the exact curve coefficient also used by the Vesta codec is retained.
+  This projection does not include the hash-to-curve composition.
+
+The complete Apache License 2.0 text is in LICENSES/Apache-2.0.txt.

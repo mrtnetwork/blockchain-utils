@@ -1,0 +1,17 @@
+[package]
+name = "mina-m4c-step-oracle"
+version = "0.1.0"
+edition = "2021"
+license = "MIT AND Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+bu-core = { path = "../crates/bu-core", default-features = false }
+bu-curves = { path = "../crates/bu-curves", default-features = false }
+
+[features]
+default = ["std"]
+alloc = ["bu-core/alloc", "bu-curves/alloc"]
+std = ["alloc", "bu-core/std", "bu-curves/std"]

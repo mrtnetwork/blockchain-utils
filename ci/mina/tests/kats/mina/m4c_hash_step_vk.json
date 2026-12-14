@@ -1,0 +1,167 @@
+{
+  "domain": "00080000000000000b0000000008000000000000000000000000000000000000000000000000000000000000010060e2460bba757ccfcbe9285042220000000000000000000000000000f83f1378a1ad5a5428ef4ec2a1aabc889b7a0b606d4295d3cb319e11325fad501b18046fce46a08b693b3a755b90e37d1f5e3853292e53cfac7547de72a27d38bb1a010000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000",
+  "max_poly_size": 65536,
+  "zk_rows": 3,
+  "public": 1,
+  "prev_challenges": 0,
+  "sigma_comm": [
+    {
+      "chunks": [
+        "1fd5c20748222d1d5fe3c523ae87d62aabbc8946881b40a1b2e45e2c8e282a2e80"
+      ]
+    },
+    {
+      "chunks": [
+        "a1052697e97ae8765d20c36c06c1119c3fb63733766ca1a9c3339bac1df7f42b00"
+      ]
+    },
+    {
+      "chunks": [
+        "dd4150ce2ae8342cfff56553ebeadbaa774bda83649377f6fe0ddd8d7055762580"
+      ]
+    },
+    {
+      "chunks": [
+        "ee70451650013b02df25fa3f90ddfe71464dae6c5af6a3cdbc0c5807dc69ac0b00"
+      ]
+    },
+    {
+      "chunks": [
+        "eed3fb5b32dcd91f9945823334b518e830fd426287d794a8b68828279530642200"
+      ]
+    },
+    {
+      "chunks": [
+        "0e60562aec7244c60cc712733befb8fa376f7b863eb78f87ed39865fa0bbc13180"
+      ]
+    },
+    {
+      "chunks": [
+        "f0eda702ac7c8224ad278573660af582a62ef552a8136a95a06f967001b9d81280"
+      ]
+    }
+  ],
+  "coefficients_comm": [
+    {
+      "chunks": [
+        "44c5f75ed53b09cbfa2f58cb446bd0f47dc4fa11a1f5ae555a9593a3b2538f0000"
+      ]
+    },
+    {
+      "chunks": [
+        "d895985e55157555af5bf677afaaab545021467c8139ccef12aa2afb72affe0e80"
+      ]
+    },
+    {
+      "chunks": [
+        "986c400bb71e52bfc6dec98942726b5906a0ea02788181c9645b8cfb39ff1c2180"
+      ]
+    },
+    {
+      "chunks": [
+        "220cddc4686802488fc126050f0f0304000bc78b3d712bf05fd174568405e22c00"
+      ]
+    },
+    {
+      "chunks": [
+        "4ad951d0981870059b25872cff1683e20a878f279070fda8892d497398b7d90500"
+      ]
+    },
+    {
+      "chunks": [
+        "f0767a23ee55eb7adeaad5fc0529c66c4d72095df09f58fd0fc524bc6fa7492a00"
+      ]
+    },
+    {
+      "chunks": [
+        "0bce7f67002d378b9a5b37e2198133f0c242d09b300ed86d9f8669115174c72080"
+      ]
+    },
+    {
+      "chunks": [
+        "19e437e67546fc98898e4fc790e34d02da44b2e10e9f69ee22325041f163b42c00"
+      ]
+    },
+    {
+      "chunks": [
+        "eb530b8e41ef3cd06c406f0d2e5ee7ef1ee372279704d86b4eabb98c0063e11500"
+      ]
+    },
+    {
+      "chunks": [
+        "6c715ffd9e9d010c243c00d271973161950626134101696b86499fc90241d93a80"
+      ]
+    },
+    {
+      "chunks": [
+        "2cb5ace8abc1225af6addea3830e6efe80daf01f04cd9645f36ba6e9eff0690c00"
+      ]
+    },
+    {
+      "chunks": [
+        "a329d544028987b7e09b3d6dc746fa957a3d9a6e671ada2202d2bde98f3a7f0780"
+      ]
+    },
+    {
+      "chunks": [
+        "3c610126d2c57707fa4cf22fb5cfebb3fc48da0958557aebfc759106083d0e2300"
+      ]
+    },
+    {
+      "chunks": [
+        "de51c53c56a1920d7cae4a13b31ff8f54741d86d6a32d16e212a787180c2f13780"
+      ]
+    },
+    {
+      "chunks": [
+        "5cb9a89ea31213555d431272bad14e97655c9f1054c5a1c8c5307cc8a03bb01880"
+      ]
+    }
+  ],
+  "generic_comm": {
+    "chunks": [
+      "069ec534d80f3d7dd6e8abdcddd7dbe18588fb4682669f78f9abc6da09876e3a80"
+    ]
+  },
+  "psm_comm": {
+    "chunks": [
+      "60c05339d8d490082af193b1208ba7aa5d33ca6541ebde6872d6d475bc9d801780"
+    ]
+  },
+  "complete_add_comm": {
+    "chunks": [
+      "012226265bceb2e5a8c78be27579a29c3636787563f2b4aa99c901633860200980"
+    ]
+  },
+  "mul_comm": {
+    "chunks": [
+      "012226265bceb2e5a8c78be27579a29c3636787563f2b4aa99c901633860200980"
+    ]
+  },
+  "emul_comm": {
+    "chunks": [
+      "012226265bceb2e5a8c78be27579a29c3636787563f2b4aa99c901633860200980"
+    ]
+  },
+  "endomul_scalar_comm": {
+    "chunks": [
+      "012226265bceb2e5a8c78be27579a29c3636787563f2b4aa99c901633860200980"
+    ]
+  },
+  "range_check0_comm": null,
+  "range_check1_comm": null,
+  "foreign_field_add_comm": null,
+  "foreign_field_mul_comm": null,
+  "xor_comm": null,
+  "rot_comm": null,
+  "shift": [
+    "0100000000000000000000000000000000000000000000000000000000000000",
+    "e3a214e91334d0caf1eb85df5bd7524d73d5eb7aaf742a7eb2d40bfdc8cdb900",
+    "5a696526fa309c412c10e86604c3c0ad2cd9443dd85b823203721281cfbf3300",
+    "11848e2c0bf18b0e9f7c8c34db4621b6c75afaa1e32d0f96164e9529bbf48700",
+    "9358be9d3ef26bb05bbaaba8c3262e0bb65d36479694d15ef16c9f3b3771ec00",
+    "106d491c728c240cf04564b85c586b4072a1f1641fd3684c08554ccc9791f300",
+    "a3ee5991230c1903d2dfc543013c3567e0839a29a4e6d212eedb999703ddb800"
+  ],
+  "lookup_index": null
+}
