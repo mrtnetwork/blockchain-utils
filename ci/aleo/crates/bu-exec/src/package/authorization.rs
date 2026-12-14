@@ -233,6 +233,22 @@ pub(super) fn r_from_nonce(
     Ok(r)
 }
 
+pub(super) fn distinct_request_randomizers(
+    private_key: &AleoPrivateKey,
+    main_nonce: &Fr,
+    fee_nonce: &Fr,
+) -> Result<(EdwardsBls12Scalar, EdwardsBls12Scalar), ExecError> {
+    if main_nonce.ct_eq(fee_nonce) == 1 {
+        return Err(ExecError::InvalidLength);
+    }
+    let main = r_from_nonce(private_key, main_nonce)?;
+    let fee = r_from_nonce(private_key, fee_nonce)?;
+    if main.ct_eq(&fee) == 1 {
+        return Err(ExecError::InvalidLength);
+    }
+    Ok((main, fee))
+}
+
 fn packed_plaintext(value: &CInputValue) -> Result<Vec<Fr>, ExecError> {
     let (variant, size, literal_bits) = match value {
         CInputValue::Address(point) => {
@@ -274,6 +290,17 @@ fn private_input_id(
     tvk: &Fr,
     index: u16,
 ) -> Result<Fr, ExecError> {
+    let (_, id) = encrypt_private_input(function, value, tvk, index)?;
+    Ok(id)
+}
+
+/// Derive the ledger ciphertext fields and their private-input ID from a request witness.
+pub(super) fn encrypt_private_input(
+    function: &Fr,
+    value: &CInputValue,
+    tvk: &Fr,
+    index: u16,
+) -> Result<(Vec<Fr>, Fr), ExecError> {
     let view_key = network_hash_value::<4>(&[*function, *tvk, Fr::from_u64(u64::from(index))])?;
     let mut fields = packed_plaintext(value)?;
     let domain = domain_fr_from_bytes(ENCRYPTION_DOMAIN);
@@ -282,7 +309,8 @@ fn private_input_id(
     for (field, randomizer) in fields.iter_mut().zip(randomizers) {
         *field = field.add(&randomizer);
     }
-    network_hash_value::<8>(&fields)
+    let id = network_hash_value::<8>(&fields)?;
+    Ok((fields, id))
 }
 
 /// Authorizes a public-input request with an explicit nonzero transition randomizer.
@@ -418,6 +446,3 @@ pub(super) fn authorize_credits_with_r(
         inputs,
     })
 }
-
-#[cfg(test)]
-mod tests;

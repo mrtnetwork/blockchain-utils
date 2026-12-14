@@ -132,3 +132,19 @@ jobs:
           set -o pipefail
           cargo +stable run --release --locked | tee package-proof.log
           grep -Fx 'Mainnet package execution and fee proofs verified' package-proof.log
+
+  public-private-proof:
+    if: ${{ contains(github.event.head_commit.message, '[test-public-private-proof]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify the synthetic Mainnet public-to-private package with snarkVM
+        working-directory: ci/aleo/public-private-proof
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo +stable run --release --locked | tee package-proof.log
+          grep -Fx 'Mainnet public-to-private execution and fee proofs verified' package-proof.log

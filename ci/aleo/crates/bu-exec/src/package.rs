@@ -8,12 +8,18 @@ use crate::poseidon::domain_fr_from_bytes;
 use crate::request::{CInputValue, RequestInputs};
 
 mod authorization;
+mod ledger;
 mod private_to_public;
+mod proving;
+mod public_to_private;
 
-use authorization::r_from_nonce;
 pub use private_to_public::{
     prepare_private_to_public, prove_private_to_public, MainnetPrivateToPublicProofKeys,
     PreparedPrivateToPublicPackage, PrivateToPublicPackageInputs, ProvedPrivateToPublicPackage,
+};
+pub use public_to_private::{
+    prepare_public_to_private, prove_public_to_private, MainnetPublicToPrivateProofKeys,
+    PreparedPublicToPrivatePackage, ProvedPublicToPrivatePackage, PublicToPrivatePackageInputs,
 };
 pub use authorization::{authorize, authorize_credits, authorize_with_r, AuthorizedTransition, CreditsCall};
 
