@@ -1,0 +1,52 @@
+name: Aleo inclusion tests
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  state-path:
+    if: ${{ contains(github.event.head_commit.message, '[test-inclusion]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify state paths and V1 inclusion assignment
+        shell: bash
+        working-directory: ci/aleo
+        run: |
+          status=0
+          for test_name in \
+            state_path::tests::state_path_circuit_verify_local \
+            state_path::tests::state_path_circuit_verify_global \
+            inclusion::tests::inclusion_v1_local_assignment
+          do
+            if ! output="$(cargo +stable test --locked --offline -p bu-exec --lib -- --ignored --exact "$test_name")"; then
+              printf '%s\n' "$output"
+              status=1
+              continue
+            fi
+            printf '%s\n' "$output"
+            if ! grep -qE '^test result: ok\. 1 passed; 0 failed; 0 ignored;' <<< "$output"; then
+              echo "Expected one passing test for $test_name" >&2
+              status=1
+            fi
+          done
+          exit "$status"
+
+  oracle:
+    if: ${{ contains(github.event.head_commit.message, '[test-inclusion]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compare V1 inclusion with snarkVM
+        working-directory: ci/aleo/inclusion-oracle
+        run: cargo +stable run --locked --release

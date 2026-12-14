@@ -1,0 +1,15 @@
+[package]
+name = "bu-exec"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[features]
+default = ["std", "alloc", "aleo"]
+std = []
+alloc = []
+aleo = []
+
+[dependencies]
+bu-curves = { path = "../bu-curves" }
+bu-varuna = { path = "../bu-varuna" }

@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["crates/bu-core", "crates/bu-curves", "crates/bu-varuna", "crates/bu-exec"]
+default-members = ["crates/bu-exec"]
+
+[profile.test]
+opt-level = 2
