@@ -16,3 +16,12 @@ mod windows;
 
 pub use prover::{load_parameters, prove_output_under_ceremony_params_with_randomness, verify_output};
 pub use spend::{OutputPublicInputs, OutputWitness};
+
+mod blake2s_circuit;
+mod circuit_spend;
+mod merkle_circuit;
+mod native;
+mod uint32;
+
+pub use circuit_spend::synthesize_spend_depth;
+pub use spend::SpendWitness;

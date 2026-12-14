@@ -18,3 +18,6 @@ pub use prove_bls::{
     prove_with_randomness as prove_bls_with_randomness,
     ConstraintBls, LinearCombinationBls, ProvingKey as ProvingKeyBls, R1csBls,
 };
+
+#[cfg(feature = "groth16-prover")]
+pub use prove_bls::{a_density, b_density};

@@ -1,0 +1,36 @@
+name: Sapling Spend synthesis interoperability
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  sapling-spend:
+    if: ${{ contains(github.event.head_commit.message, '[test-sapling-spend]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Compare native and reference Sapling Spend synthesis
+        working-directory: ci/sapling/spend-oracle
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +stable run --locked --release |
+            awk -v marker='Matched official and product Sapling Spend depth-32 synthesis' '
+              {
+                print
+                if ($0 == marker) count++
+                last = $0
+              }
+              END {
+                if (count != 1 || last != marker) {
+                  print "Expected exactly one final Sapling Spend synthesis marker" > "/dev/stderr"
+                  exit 1
+                }
+              }'
