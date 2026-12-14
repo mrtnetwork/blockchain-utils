@@ -1,5 +1,5 @@
 //! A minimal register interpreter for function bodies. It executes `async`,
-//! `assert.eq`/`assert.neq`, `is.eq`/`is.neq`, field `add`, `sub`, `mul`,
+//! `assert.eq`/`assert.neq`, `is.eq`/`is.neq`, field `add`, `sub`, `mul`, `div`,
 //! `square`, `neg`, `double`, and `inv`, checked `add` and `sub` on `U64`, and
 //! `ternary` with field, Boolean, `U64`, or address alternatives. For `async`, a
 //! [`CFuture`] is built from the current program id, the instruction's function
@@ -8,7 +8,8 @@
 //! mirroring snarkVM's async execution, which is constraint
 //! free). The asserts compute the typed equality/inequality
 //! boolean and enforce it equal to 1. Result-producing comparisons also
-//! accept scalar and group registers.
+//! accept scalar and group registers. Boolean operators are `not`, `and`,
+//! `or`, `xor`, `nand`, and `nor`.
 
 use alloc::string::ToString;
 use alloc::vec::Vec;
@@ -196,7 +197,7 @@ fn execute_field_operation(
 ) -> Result<CValue, ExecError> {
     let opcode = instr.opcode.as_str();
     let (a, other) = match (opcode, instr.operands.as_slice()) {
-        ("mul", [a, other]) => (a, Some(other)),
+        ("mul" | "div", [a, other]) => (a, Some(other)),
         ("square" | "neg" | "double" | "inv", [a]) => (a, None),
         _ => return Err(ExecError::Unsupported),
     };
@@ -216,6 +217,10 @@ fn execute_field_operation(
     };
     match (opcode, other.map(|operand| operand.load(b)).transpose()?) {
         ("mul", Some(CValue::Field(other))) => Ok(CValue::Field(b.mul(&a, &other)?)),
+        ("div", Some(CValue::Field(other))) => {
+            let inverse = inverse_field(b, &other)?;
+            Ok(CValue::Field(b.mul(&a, &inverse)?))
+        }
         ("square", None) => Ok(CValue::Field(b.square(&a)?)),
         ("neg", None) => Ok(CValue::Field(a.neg())),
         ("double", None) => Ok(CValue::Field(a.add(&a))),
@@ -260,6 +265,56 @@ fn execute_ternary(
         (CValue::Address(first), CValue::Address(second)) => Ok(CValue::Address(
             CAddress::ternary_for_instruction(b, &condition, &first, &second)?,
         )),
+        _ => Err(ExecError::Unsupported),
+    }
+}
+
+fn execute_boolean_operation(
+    b: &mut Builder,
+    regs: &[Option<CValue>],
+    instr: &Instruction,
+    caller: &CAddress,
+    signer: &CAddress,
+) -> Result<CBool, ExecError> {
+    let opcode = instr.opcode.as_str();
+    let (first, second) = match (opcode, instr.operands.as_slice()) {
+        ("not", [first]) => (first, None),
+        ("and" | "or" | "xor" | "nand" | "nor", [first, second]) => (first, Some(second)),
+        _ => return Err(ExecError::Unsupported),
+    };
+    let first = resolve_operand(regs, first, caller, signer)?;
+    let second = second
+        .map(|operand| resolve_operand(regs, operand, caller, signer))
+        .transpose()?;
+    if first.plaintext_type() != Some("boolean")
+        || second
+            .as_ref()
+            .is_some_and(|operand| operand.plaintext_type() != Some("boolean"))
+    {
+        return Err(ExecError::Unsupported);
+    }
+    let CValue::Bool(first) = first.load(b)? else {
+        return Err(ExecError::Unsupported);
+    };
+    match (opcode, second.map(|operand| operand.load(b)).transpose()?) {
+        ("not", None) => Ok(first.not()),
+        ("and", Some(CValue::Bool(second))) => b.bool_and(&first, &second),
+        ("or", Some(CValue::Bool(second))) => b.bool_or(&first, &second),
+        ("xor", Some(CValue::Bool(second))) => b.bool_xor(&first, &second),
+        ("nand" | "nor", Some(CValue::Bool(second))) => {
+            let [first, second] = if first.is_constant() || second.is_constant() {
+                [first.not(), second.not()]
+            } else {
+                // Field complements retain the symbolic One term and witness row.
+                let one = b.one();
+                [&first, &second].map(|bit| b.bool_from_field_var(&one.sub(&bit.to_field())))
+            };
+            if opcode == "nand" {
+                b.bool_or(&first, &second)
+            } else {
+                b.bool_and(&first, &second)
+            }
+        }
         _ => Err(ExecError::Unsupported),
     }
 }
@@ -392,13 +447,17 @@ pub fn execute_function_body(
                 check_destination(instr, next)?;
                 execute_arithmetic(b, regs, instr, caller, signer)?
             }
-            "mul" | "square" | "neg" | "double" | "inv" => {
+            "mul" | "div" | "square" | "neg" | "double" | "inv" => {
                 check_destination(instr, next)?;
                 execute_field_operation(b, regs, instr, caller, signer)?
             }
             "ternary" => {
                 check_destination(instr, next)?;
                 execute_ternary(b, regs, instr, caller, signer)?
+            }
+            "not" | "and" | "or" | "xor" | "nand" | "nor" => {
+                check_destination(instr, next)?;
+                CValue::Bool(execute_boolean_operation(b, regs, instr, caller, signer)?)
             }
             _ => return Err(ExecError::Unsupported),
         };
