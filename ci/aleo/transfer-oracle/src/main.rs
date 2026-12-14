@@ -309,6 +309,8 @@ fn main() -> Result<()> {
     let source = ReferenceProgram::<N>::credits()?.to_string();
     let program = parse_program(&source).map_err(|err| anyhow!("parse credits program: {err}"))?;
     let mut failures = 0;
+    let mut matrices = 0;
+    let mut native_requests = 0;
     for (transfer, version) in [
         (Transfer::PrivateToPublic, Some(CreditsRecordVersion::V0)),
         (Transfer::PrivateToPublic, Some(CreditsRecordVersion::V1)),
@@ -330,8 +332,17 @@ fn main() -> Result<()> {
                 "{} with record version {version:?}: {error:#}",
                 transfer.name()
             );
+        } else {
+            matrices += 1;
+            native_requests += usize::from(transfer.uses_native_authorization());
         }
     }
     ensure!(failures == 0, "{failures} credits cases failed parity");
+    ensure!(matrices == 13, "expected 13 matching credits matrices");
+    ensure!(
+        native_requests == 11,
+        "expected 11 matching native credits requests"
+    );
+    println!("Matched {matrices} credits matrices and {native_requests} native authorizations");
     Ok(())
 }

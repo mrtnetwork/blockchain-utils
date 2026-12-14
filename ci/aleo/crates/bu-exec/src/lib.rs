@@ -64,3 +64,6 @@ pub mod transfer;
 pub use credits_record_execution::{build_fee_private, build_join, build_split};
 pub use fee_public::build_fee_public;
 pub use transfer::build_transfer_public;
+pub mod package;
+pub use credits_record::CreditsPlaintextRecord;
+pub use package::{authorize_credits, CreditsCall};

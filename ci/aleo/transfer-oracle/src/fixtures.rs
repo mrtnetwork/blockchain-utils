@@ -3,12 +3,13 @@ use bu_curves::curve::{
     bls12_377::Fr,
     edwards_bls12::{EdwardsBls12Point, EdwardsBls12Scalar},
 };
-use bu_exec::compute_function_id_value;
 use bu_exec::credits_record::{CreditsRecordInputId, CreditsRecordVersion};
 use bu_exec::request::{
     CInputValue, CreditsRecordInput, CreditsRequestInput, CreditsRequestInputs,
     RequestAuthorization,
 };
+use bu_exec::{authorize_credits, compute_function_id_value, CreditsCall, CreditsPlaintextRecord};
+use bu_varuna::keys::aleo::AleoPrivateKey;
 use rand::{rngs::StdRng, SeedableRng};
 use snarkvm_console_account::{Address, PrivateKey};
 use snarkvm_console_network::{prelude::Double, MainnetV0, Network};
@@ -16,10 +17,20 @@ use snarkvm_console_program::{
     Entry, Field, Group, InputID, Literal, Owner, Plaintext, ProgramID, Record, Request, Scalar,
     Value, ValueType, U64, U8,
 };
-use snarkvm_utilities::ToBytes;
+use snarkvm_utilities::{ToBytes, Uniform};
 
 pub type N = MainnetV0;
 const PROGRAM: &str = "credits.aleo";
+const SYNTHETIC_SIGNER_SEED: u64 = 1;
+const SYNTHETIC_NONCE_SEED: u64 = 100;
+const AMOUNT: u64 = 250;
+const PRIORITY_FEE: u64 = 37;
+const TARGET_ID: u64 = 17;
+
+#[path = "native_authorization.rs"]
+mod native_authorization;
+
+use native_authorization::{assert_authorization_matches, credits_call};
 #[derive(Clone, Copy)]
 pub enum Transfer {
     PrivateToPublic,
@@ -33,6 +44,10 @@ pub enum Transfer {
 }
 
 impl Transfer {
+    pub fn uses_native_authorization(self) -> bool {
+        !matches!(self, Self::Public | Self::FeePublic)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::PrivateToPublic => "transfer_private_to_public",
@@ -94,12 +109,13 @@ pub fn fixture(
         .iter()
         .map(|name| name.parse::<ValueType<N>>())
         .collect::<Result<Vec<_>>>()?;
-    let account = PrivateKey::<N>::try_from(Field::from_u64(1))?;
+    let account = PrivateKey::<N>::try_from(Field::from_u64(SYNTHETIC_SIGNER_SEED))?;
     let owner = Address::try_from(&account)?;
     let recipient = Address::try_from(&PrivateKey::<N>::try_from(Field::from_u64(2))?)?;
     let mut inputs = Vec::with_capacity(input_types.len());
+    let mut records = Vec::new();
     let mut nonce = Group::<N>::generator();
-    let mut next_amount = 250;
+    let mut next_amount = AMOUNT;
     for name in transfer.input_types() {
         let input = match *name {
             "credits.record" => {
@@ -117,6 +133,12 @@ pub fn fixture(
                     nonce,
                     U8::new(version as u8),
                 )?;
+                records.push(CreditsPlaintextRecord {
+                    owner: bu_point(*owner.to_group())?,
+                    microcredits: balance,
+                    nonce: bu_point(nonce)?,
+                    version,
+                });
                 Value::Record(record)
             }
             "address.public" | "address.private" => {
@@ -124,11 +146,11 @@ pub fn fixture(
             }
             "u64.public" | "u64.private" => {
                 let amount = next_amount;
-                next_amount = 37;
+                next_amount = PRIORITY_FEE;
                 Value::Plaintext(Plaintext::from(Literal::U64(U64::new(amount))))
             }
             "field.public" => {
-                Value::Plaintext(Plaintext::from(Literal::Field(Field::from_u64(17))))
+                Value::Plaintext(Plaintext::from(Literal::Field(Field::from_u64(TARGET_ID))))
             }
             _ => anyhow::bail!("unsupported fixture argument"),
         };
@@ -144,7 +166,7 @@ pub fn fixture(
         true,
         None,
         false,
-        &mut StdRng::seed_from_u64(100),
+        &mut StdRng::seed_from_u64(SYNTHETIC_NONCE_SEED),
     )
     .map_err(|_| anyhow!("synthetic request authorization failed"))?;
     ensure!(
@@ -219,6 +241,20 @@ pub fn fixture(
             function_id: compute_function_id_value(N::ID, PROGRAM, "aleo", transfer.name()),
         },
         inputs: credits_inputs,
+    };
+    let credits = if transfer.uses_native_authorization() {
+        let call = credits_call(transfer, &records, bu_point(*recipient.to_group())?)?;
+        // Request::sign draws this field first. A second RNG at the same synthetic
+        // seed supplies that draw without advancing the reference signer's RNG.
+        let nonce = Field::<N>::rand(&mut StdRng::seed_from_u64(SYNTHETIC_NONCE_SEED));
+        let native_key = AleoPrivateKey::from_seed(Fr::from_u64(SYNTHETIC_SIGNER_SEED))
+            .map_err(|_| anyhow!("invalid synthetic native signer"))?;
+        let native = authorize_credits(&native_key, &bu_fr(&nonce)?, &call)
+            .map_err(|error| anyhow!("native credits authorization failed: {error}"))?;
+        assert_authorization_matches(&native, &credits)?;
+        native
+    } else {
+        credits
     };
     Ok((account, request, credits))
 }

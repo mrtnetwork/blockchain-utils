@@ -1,17 +1,17 @@
-
-
-
-
-
-
-
-
-
+//! BLS12-377 scalar field `Fr` (group order), Montgomery form.
+//!
+//! Modulus `r = 0x12ab655e9a2ca55660b44d1e5c37b00159aa76fed00000010a11800000000001`
+//! (253 bits, 4 x u64 little-endian limbs), `R = 2^256`. Arithmetic clones
+//! the BN254 `Scalar` CIOS pattern (`src/curve/bn254/mod.rs`) with these
+//! parameters. Constant-time posture: add/sub/neg use masked conditional
+//! subtraction (no branch on value), `pow_le`/`pow_u64` are fixed-schedule
+//! branchless ladders over the public exponent, and `invert` is Fermat
+//! `a^(r-2)` with the existing zero-input reject. No vartime methods.
 
 use crate::curve::error::{CurveError, CurveResult};
 use crate::curve::traits::Scalar as ScalarTrait;
 
-
+// r (LE limbs), R2 = 2^512 mod r, R0INV = -r^-1 mod 2^64.
 const R_ORDER: [u64; 4] = [
     0xa11800000000001,
     0x59aa76fed0000001,
@@ -24,9 +24,9 @@ const R2_ORDER: [u64; 4] = [
     0xa7cc008fe5dc8593,
     0x11fdae7eff1c939,
 ];
-const R0INV: u64 = 0xa117fffffffffff;
+const R0INV: u64 = 0xa117fffffffffff; // -r^{-1} mod 2^64
 
-
+/// BLS12-377 scalar field element, stored in Montgomery form (`value * R mod r`).
 #[derive(Clone, Copy, Debug)]
 pub struct Fr {
     n: [u64; 4],
@@ -57,7 +57,7 @@ fn mont_mul_r(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
             t[i + j] = lo;
             carry = hi;
         }
-
+        // Fixed drain over public index range.
         for tk in t.iter_mut().skip(i + 4) {
             let (lo, hi) = tk.overflowing_add(carry);
             *tk = lo;
@@ -68,7 +68,7 @@ fn mont_mul_r(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
     sub_branchless(&r, &R_ORDER)
 }
 
-
+/// Branchless `a >= b ? 1 : 0` (flag accumulation, no early exit).
 fn ge_mask(a: &[u64; 4], b: &[u64; 4]) -> u64 {
     let mut borrow: u64 = 0;
     for i in 0..4 {
@@ -79,7 +79,7 @@ fn ge_mask(a: &[u64; 4], b: &[u64; 4]) -> u64 {
     borrow ^ 1
 }
 
-
+/// Branchless select: `a - b` if `a >= b` else `a` (straight-line sbb + mask).
 fn sub_branchless(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
     let mut r = [0u64; 4];
     let mut borrow = 0u64;
@@ -89,8 +89,8 @@ fn sub_branchless(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
         r[i] = d2;
         borrow = u64::from(b1 | b2);
     }
-
-
+    // borrow==0 means a>=b (no underflow) → take r; else keep a.
+    // ge_mask is the canonical flag; combine without branching.
     let ge = ge_mask(a, b);
     let m = ge.wrapping_neg();
     [0, 1, 2, 3].map(|i| (r[i] & m) | (a[i] & !m))
@@ -108,9 +108,7 @@ fn sub_limbs(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
     n
 }
 
-
-
-
+/// Returns the limb sum and carry-out for the conditional reduction.
 fn add_limbs(a: &[u64; 4], b: &[u64; 4]) -> ([u64; 4], u64) {
     let mut carry = 0u64;
     let mut n = [0u64; 4];
@@ -159,9 +157,9 @@ impl Fr {
         }
     }
 
-
-
-
+    /// Canonical little-endian decoding uses
+    /// the official snarkVM `Fr` wire form (`write_le`); rejects
+    /// non-canonical values `>= r` exactly like [`Fr::from_bytes_be`].
     pub fn from_bytes_le(bytes: &[u8; 32]) -> CurveResult<Self> {
         let mut n = [0u64; 4];
         for (i, ni) in n.iter_mut().enumerate() {
@@ -176,9 +174,9 @@ impl Fr {
         })
     }
 
-
-
-
+    /// Canonical little-endian encoding uses
+    /// the official snarkVM `Fr` wire form (`write_le`); the exact
+    /// byte-reverse of [`Fr::to_bytes_be`].
     pub fn to_bytes_le(&self, out: &mut [u8; 32]) {
         let n = mont_mul_r(&self.n, &[1, 0, 0, 0]);
         for (i, &ni) in n.iter().enumerate() {
@@ -187,34 +185,41 @@ impl Fr {
         }
     }
 
-
-
-
+    /// Raw Montgomery limbs, for `@generated` constant tables only
+    /// (consumed by [`Fr::from_mont_limbs`]). Additive API; the CT
+    /// field ops are untouched.
     pub fn to_mont_limbs(&self) -> [u64; 4] {
         self.n
     }
 
-
-
-
-
+    /// Assemble from raw Montgomery limbs produced by
+    /// [`Fr::to_mont_limbs`]. No reduction or validation is performed:
+    /// the caller guarantees canonical Montgomery form (generated
+    /// constants). Additive API.
     pub const fn from_mont_limbs(n: [u64; 4]) -> Self {
         Self { n }
     }
 
+    /// Selects `a` for choice 1 and `b` for choice 0 in constant time.
+    pub fn ct_select(choice: u8, a: &Self, b: &Self) -> Self {
+        let choice = core::hint::black_box(choice) & 1;
+        let mask = u64::from(choice).wrapping_neg();
+        Self { n: core::array::from_fn(|i| (a.n[i] & mask) | (b.n[i] & !mask)) }
+    }
 
-
-
-
-
-
-
-
-
-
-
-
-
+    /// Constant-time addition. One add pass over the
+    /// fixed 4 limbs, one subtract-`r` pass whose final borrow
+    /// (with the add carry-out) forms the select mask, then a
+    /// masked select — replacing the former `add_limbs` +
+    /// `sub_branchless` (sub pass + separate `ge_mask` compare
+    /// pass + select). Limb-identical for every canonical input.
+    /// CT argument: loop counts are type-fixed (4), no early exit,
+    /// no branch or secret-dependent indexing; value-dependent
+    /// carry/borrow bits flow only into a wrapping-negation mask
+    /// and bitwise selects. On canonical reps `a, b < r < 2^253`,
+    /// so `a + b < 2^254` and the carry-out is always 0; it is kept
+    /// in the flag (`carry | !borrow`, subtract iff the true sum
+    /// is `>= r`).
     pub fn add(&self, o: &Self) -> Self {
         let (s, carry) = add_limbs(&self.n, &o.n);
         let mut d = [0u64; 4];
@@ -234,7 +239,7 @@ impl Fr {
         Self { n }
     }
     pub fn neg(&self) -> Self {
-
+        // Always compute R-self, select self only when zero (no early return).
         let sub = sub_limbs(&R_ORDER, &self.n);
         let is_z = (self.n.iter().fold(0u64, |a, &x| a | x) == 0) as u8;
         let c = core::hint::black_box(is_z) & 1;
@@ -250,17 +255,16 @@ impl Fr {
             n: mont_mul_r(&self.n, &o.n),
         }
     }
-
-
-
-
-
-
-
-
-
-
-
+    /// Constant-time subtraction.
+    /// One subtract pass `a - b`, one conditional-add-`r` pass, and
+    /// a masked select by the final borrow — the same branchless
+    /// structure as [`Fr::add`]; limb-identical to the former
+    /// `add(neg)` form for every canonical input. CT
+    /// argument: fixed 4-limb loops, no early exit, no branch or
+    /// secret-dependent indexing; the borrow bit selects via a
+    /// wrapping-negation mask and bitwise selects only. (If
+    /// `a >= b` the borrow is 0 and the select keeps `a - b`; else
+    /// `(a - b mod 2^256) + r mod 2^256 = r - (b - a)`, in `[0, r)`.)
     pub fn sub(&self, o: &Self) -> Self {
         let mut d = [0u64; 4];
         let mut borrow = 0u64;
@@ -290,18 +294,17 @@ impl Fr {
     pub fn is_zero(&self) -> bool {
         self.n.iter().fold(0u64, |a, &x| a | x) == 0
     }
-
-
-
-
-
-
-
-
-
-
-
-
+    /// Constant-time equality uses a fixed four-limb
+    /// xor-fold into one accumulator, then a branchless sign-bit
+    /// fold to `1` iff the accumulator is zero. CT argument: the
+    /// loop bound is type-fixed (4), every limb is always examined
+    /// (no early exit), and there is no branch or secret-dependent
+    /// indexing — only xor/or arithmetic and one shift/xor.
+    /// Semantics: canonical Montgomery representation (`< r`; every
+    /// constructor/op reduces mod `r`, and `from_mont_limbs`
+    /// documents canonical input) is bijective, so limb equality
+    /// is field equality — identical results to the former
+    /// decode-and-compare on every value the invariant admits.
     pub fn ct_eq(&self, o: &Self) -> u8 {
         let mut d = 0u64;
         for i in 0..4 {
@@ -313,9 +316,14 @@ impl Fr {
         if self.is_zero() {
             return Err(CurveError::NotInvertible);
         }
+        Ok(self.invert_or_zero())
+    }
 
+    /// Inverts the element on a fixed schedule and maps zero to zero.
+    pub fn invert_or_zero(&self) -> Self {
+        // Fermat: a^{r-2}
         let mut e = R_ORDER;
-
+        // subtract 2
         let (lo, borrow) = e[0].overflowing_sub(2);
         e[0] = lo;
         let mut b = borrow as u64;
@@ -324,11 +332,11 @@ impl Fr {
             *limb = lo;
             b = borrow as u64;
         }
-        Ok(self.pow_le(&e))
+        self.pow_le(&e)
     }
-
+    /// Branchless exponentiation; `exp` limbs are little-endian.
     pub fn pow_le(&self, exp: &[u64; 4]) -> Self {
-
+        // Branchless ladder (public exponent, secret base).
         let mut base = *self;
         let mut r = Self::one();
         for limb in exp.iter() {
@@ -349,8 +357,8 @@ impl Fr {
         r
     }
     pub fn pow_u64(&self, mut e: u64) -> Self {
-
-
+        // Branchless fixed 64-iteration ladder (e is usually public, but keep
+        // CT so a secret exponent never leaks via mul-skip).
         let mut base = *self;
         let mut r = Self::one();
         for _ in 0..64 {
