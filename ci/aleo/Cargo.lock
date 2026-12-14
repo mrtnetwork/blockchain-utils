@@ -25,5 +25,6 @@ dependencies = [
 name = "bu-varuna"
 version = "0.1.0"
 dependencies = [
+ "bu-core",
  "bu-curves",
 ]

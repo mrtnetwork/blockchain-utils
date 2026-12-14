@@ -43,7 +43,7 @@ pub fn sbox17(b: &mut Builder, x: &CField) -> Result<CField, ExecError> {
 
 
 
-fn domain_fr_from_bytes(domain: &[u8]) -> Fr {
+pub(crate) fn domain_fr_from_bytes(domain: &[u8]) -> Fr {
     let mut value = Fr::zero();
     let mut place = Fr::one();
     let base = Fr::from_u64(256);
@@ -122,16 +122,17 @@ impl<const RATE: usize> CSponge<RATE> {
 
 
     pub fn squeeze(&mut self, b: &mut Builder) -> Result<CField, ExecError> {
-        if self.squeezed {
-            self.permute(b)?;
-            return Ok(self.state[1].clone());
-        }
-        if self.pos != 0 {
+        self.prepare_squeeze(b)?;
+        Ok(self.state[1].clone())
+    }
+
+    fn prepare_squeeze(&mut self, b: &mut Builder) -> Result<(), ExecError> {
+        if self.squeezed || self.pos != 0 {
             self.permute(b)?;
             self.pos = 0;
         }
         self.squeezed = true;
-        Ok(self.state[1].clone())
+        Ok(())
     }
 
 
@@ -199,6 +200,14 @@ impl<const RATE: usize> CSponge<RATE> {
         domain: &CField,
         inputs: &[CField],
     ) -> Result<CField, ExecError> {
+        Self::absorb_framed(b, domain, inputs)?.squeeze(b)
+    }
+
+    fn absorb_framed(
+        b: &mut Builder,
+        domain: &CField,
+        inputs: &[CField],
+    ) -> Result<Self, ExecError> {
         if round_constants(RATE + 1).is_empty() {
             return Err(ExecError::InvalidLength);
         }
@@ -213,8 +222,31 @@ impl<const RATE: usize> CSponge<RATE> {
         for input in inputs {
             sponge.absorb(b, input)?;
         }
-        sponge.squeeze(b)
+        Ok(sponge)
     }
+}
+
+
+
+
+
+pub(crate) fn hash_many_psd<const RATE: usize>(
+    b: &mut Builder,
+    inputs: &[CField],
+    outputs: usize,
+) -> Result<Vec<CField>, ExecError> {
+    if !matches!(RATE, 2 | 4 | 8) {
+        return Err(ExecError::InvalidLength);
+    }
+    let domain = b.constant(network_domain_separator_fr::<RATE>());
+    let mut sponge = CSponge::<RATE>::absorb_framed(b, &domain, inputs)?;
+    let mut result = Vec::with_capacity(outputs);
+    while result.len() < outputs {
+        sponge.prepare_squeeze(b)?;
+        let take = (outputs - result.len()).min(RATE);
+        result.extend_from_slice(&sponge.state[1..=take]);
+    }
+    Ok(result)
 }
 
 

@@ -1,0 +1,21 @@
+[package]
+name = "aleo-inclusion-proof"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+anyhow = "=1.0.105"
+bu-curves = { path = "../crates/bu-curves", features = ["aleo"] }
+bu-exec = { path = "../crates/bu-exec" }
+bu-varuna = { path = "../crates/bu-varuna", features = ["aleo-prover", "multicore"] }
+snarkvm-algorithms = "=4.12.0"
+snarkvm-console-network = "=4.12.0"
+snarkvm-console-program = "=4.12.0"
+snarkvm-curves = "=4.12.0"
+snarkvm-parameters = { version = "=4.12.0", features = ["filesystem"] }
+snarkvm-synthesizer-snark = "=4.12.0"
+snarkvm-utilities = "=4.12.0"

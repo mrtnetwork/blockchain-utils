@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Verify state paths and V1 inclusion assignment
@@ -44,9 +44,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Compare V1 inclusion with snarkVM
         working-directory: ci/aleo/inclusion-oracle
         run: cargo +stable run --locked --release
+
+  official-proof:
+    if: ${{ contains(github.event.head_commit.message, '[test-inclusion-proof]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify a synthetic V1 inclusion proof with snarkVM
+        working-directory: ci/aleo/inclusion-proof
+        run: cargo +stable run --release --locked

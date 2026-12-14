@@ -452,6 +452,26 @@ mod tests {
     use super::*;
     use crate::ids::transaction_leaf_bits;
 
+    fn sample_global() -> StatePathValue {
+        use crate::bhp1024::bhp1024_hash_value;
+
+        let mut value = sample_local();
+        let filler = field_bits_le(&Fr::from_u64(101));
+        value.header_leaf.index = 1;
+        value.header_root = merkle_root_bhp(
+            HEADER_DEPTH,
+            &[filler.clone(), header_leaf_bits(&value.header_leaf)],
+        );
+        value.header_path.leaf_index = 1;
+        value.header_path.path[0] = merkle_root_bhp(0, &[filler]);
+
+        value.previous_block_hash = Fr::from_u64(102);
+        let mut block_bits = field_bits_le(&value.previous_block_hash);
+        block_bits.extend(field_bits_le(&value.header_root));
+        value.block_hash = bhp1024_hash_value(&block_bits);
+        value.global_state_root = merkle_root_bhp(BLOCKS_DEPTH, &[field_bits_le(&value.block_hash)]);
+        value
+    }
     fn fr_u64(v: u64) -> Fr {
         Fr::from_u64(v)
     }
@@ -488,27 +508,6 @@ mod tests {
             transition_leaf,
         )
         .unwrap()
-    }
-
-    fn sample_global() -> StatePathValue {
-        use crate::bhp1024::bhp1024_hash_value;
-
-        let mut value = sample_local();
-        let filler = field_bits_le(&Fr::from_u64(101));
-        value.header_leaf.index = 1;
-        value.header_root = merkle_root_bhp(
-            HEADER_DEPTH,
-            &[filler.clone(), header_leaf_bits(&value.header_leaf)],
-        );
-        value.header_path.leaf_index = 1;
-        value.header_path.path[0] = merkle_root_bhp(0, &[filler]);
-
-        value.previous_block_hash = Fr::from_u64(102);
-        let mut block_bits = field_bits_le(&value.previous_block_hash);
-        block_bits.extend(field_bits_le(&value.header_root));
-        value.block_hash = bhp1024_hash_value(&block_bits);
-        value.global_state_root = merkle_root_bhp(BLOCKS_DEPTH, &[field_bits_le(&value.block_hash)]);
-        value
     }
 
     fn assert_circuit_state_path(

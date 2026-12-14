@@ -9,6 +9,9 @@ default = ["std", "alloc", "aleo"]
 std = []
 alloc = []
 aleo = []
+multicore = ["std", "bu-core/multicore"]
+aleo-prover = ["aleo"]
 
 [dependencies]
 bu-curves = { path = "../bu-curves" }
+bu-core = { path = "../bu-core" }
