@@ -539,5 +539,24 @@ fn parse_instruction(tokens: &[String]) -> Result<Instruction, ExecError> {
             }
         }
     }
+    // The generic AST stores only the last destination and type. Check the
+    // original clause order for an unqualified field cast before accepting it.
+    if opcode == "cast"
+        && matches!(&instr.cast_type, Some(ty) if ty.path == "field" && ty.mode.is_none())
+    {
+        let [_, operands @ .., into, _, cast_as, _] = tokens else {
+            return Err(ExecError::Parse);
+        };
+        if operands.is_empty()
+            || into != "into"
+            || cast_as != "as"
+            || instr.dest.is_none()
+            || operands
+                .iter()
+                .any(|token| matches!(token.as_str(), "into" | "as" | "to"))
+        {
+            return Err(ExecError::Parse);
+        }
+    }
     Ok(instr)
 }

@@ -9,7 +9,7 @@
 //! free). The asserts compute the typed equality/inequality
 //! boolean and enforce it equal to 1. Result-producing comparisons also
 //! accept scalar and group registers. Boolean operators are `not`, `and`,
-//! `or`, `xor`, `nand`, and `nor`.
+//! `or`, `xor`, `nand`, and `nor`. A Boolean can be cast to a field.
 
 use alloc::string::ToString;
 use alloc::vec::Vec;
@@ -316,6 +316,29 @@ fn execute_boolean_operation(
     }
 }
 
+fn cast_bool_to_field(
+    b: &Builder,
+    regs: &[Option<CValue>],
+    instr: &Instruction,
+    caller: &CAddress,
+    signer: &CAddress,
+) -> Result<CField, ExecError> {
+    let ([source], Some(target)) = (instr.operands.as_slice(), &instr.cast_type) else {
+        return Err(ExecError::Unsupported);
+    };
+    if target.path != "field" || target.mode.is_some() {
+        return Err(ExecError::Unsupported);
+    }
+    let source = resolve_operand(regs, source, caller, signer)?;
+    if source.plaintext_type() != Some("boolean") {
+        return Err(ExecError::Unsupported);
+    }
+    let CValue::Bool(value) = source.load(b)? else {
+        return Err(ExecError::Unsupported);
+    };
+    Ok(value.to_field())
+}
+
 fn next_register(regs: &[Option<CValue>]) -> Result<usize, ExecError> {
     let next = regs.iter().position(Option::is_none).unwrap_or(regs.len());
     if regs[next..].iter().any(Option::is_some) {
@@ -326,7 +349,7 @@ fn next_register(regs: &[Option<CValue>]) -> Result<usize, ExecError> {
 
 fn check_modifiers(instr: &Instruction) -> Result<(), ExecError> {
     if instr.into_mapping.is_some()
-        || instr.cast_type.is_some()
+        || instr.cast_type.is_some() != (instr.opcode == "cast")
         || instr.branch_target.is_some()
         || instr.async_function.is_some() != (instr.opcode == "async")
     {
@@ -455,6 +478,10 @@ pub fn execute_function_body(
             "not" | "and" | "or" | "xor" | "nand" | "nor" => {
                 check_destination(instr, next)?;
                 CValue::Bool(execute_boolean_operation(b, regs, instr, caller, signer)?)
+            }
+            "cast" => {
+                check_destination(instr, next)?;
+                CValue::Field(cast_bool_to_field(b, regs, instr, caller, signer)?)
             }
             _ => return Err(ExecError::Unsupported),
         };
