@@ -28,7 +28,7 @@ struct Case {
     sha256: &'static str,
 }
 
-const CASES: [Case; 3] = [
+const CASES: [Case; 4] = [
     Case {
         name: "fixed",
         file: "circuit_proof_test_case_fixed.bin",
@@ -46,6 +46,12 @@ const CASES: [Case; 3] = [
         file: "circuit_proof_test_case_post_nu6_3_restricted.bin",
         flags: &[1, 1, 1],
         sha256: "994492e214928e03456767c7c1ee7359d161f00a54d4ecb4ad55883968600c72",
+    },
+    Case {
+        name: "historical_pre_nu6_2",
+        file: "circuit_proof_test_case_insecure.bin",
+        flags: &[1, 1],
+        sha256: "40347437e6bf604f51af059ee7d560ee893507c2ba35b61e3dd0db5ec1358662",
     },
 ];
 
@@ -95,7 +101,7 @@ fn load_fixture(fixture_dir: &Path, case: &Case, wire_version: u32) -> Result<Fi
     // NU6.3 fixtures store the circuit's disable bit. Orchard's Flags expects
     // an enable bit, which Ironwood can express in both directions.
     let (bundle_version, disable_cross_address, flag_byte) = match (wire_version, flags) {
-        (1, [1, 1]) => (BundleVersion::orchard_v2(), false, 0b011),
+        (0 | 1, [1, 1]) => (BundleVersion::orchard_v2(), false, 0b011),
         (2, [1, 1, disabled @ (0 | 1)]) => {
             let disabled = *disabled == 1;
             (
@@ -222,11 +228,14 @@ fn main() -> Result<()> {
         .join("src/circuit_data");
     ensure!(CIRCUIT_K == 11 && PROOF_LEN == 4992 && INSTANCE_BLOB_LEN == 320);
 
-    let fixed = load_fixture(&fixture_dir, &CASES[0], 1).context(CASES[0].name)?;
-    let nu6_3 = CASES[1..]
-        .iter()
+    let [fixed_case, nu6_3_enabled, nu6_3_disabled, historical_case] = &CASES;
+    let fixed = load_fixture(&fixture_dir, fixed_case, 1).context(fixed_case.name)?;
+    let nu6_3 = [nu6_3_enabled, nu6_3_disabled]
+        .into_iter()
         .map(|case| load_fixture(&fixture_dir, case, 2).context(case.name))
         .collect::<Result<Vec<_>>>()?;
+    let historical =
+        load_fixture(&fixture_dir, historical_case, 0).context(historical_case.name)?;
     let mut accepted = BTreeSet::new();
     verify_cases(
         OrchardCircuitVersion::FixedPostNu6_2,
@@ -235,7 +244,13 @@ fn main() -> Result<()> {
         &mut accepted,
     )?;
     verify_cases(OrchardCircuitVersion::PostNu6_3, 2, nu6_3, &mut accepted)?;
+    verify_cases(
+        OrchardCircuitVersion::InsecurePreNu6_2,
+        0,
+        vec![historical],
+        &mut accepted,
+    )?;
     ensure!(CASES.iter().all(|case| accepted.contains(case.name)) && accepted.len() == CASES.len());
-    println!("Verified 3 pinned Orchard proofs with official and product verifiers");
+    println!("Verified 4 pinned Orchard proofs with official and product verifiers");
     Ok(())
 }

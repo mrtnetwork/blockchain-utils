@@ -1,8 +1,8 @@
 # Orchard verification interoperability
 
-This standalone package verifies three serialized single-action proofs from the published Orchard 0.16.0 crate under the corresponding Orchard/Halo2 and product verification keys. It loads each fixture from the resolved registry package and checks its SHA-256, length and flags. The repository contains no fixture copies.
+This standalone package verifies four serialized single-action proofs from the published Orchard 0.16.0 crate under the corresponding Orchard/Halo2 and product verification keys. It loads each fixture from the resolved registry package and checks its SHA-256, length and flags. The repository contains no fixture copies.
 
-The pinned Orchard source is revision `8190e4d9b7e9c0140964e88b71f95276d2b50470` and is available under MIT or Apache-2.0. Its fixture writer, reader and verification tests are in `src/circuit.rs`, and all three files are in the published archive. The pinned Halo2 0.4.1 source is revision `8fa89d972dab7ee7314b5e1564e35edb5086f955`.
+The pinned Orchard source is revision `8190e4d9b7e9c0140964e88b71f95276d2b50470` and is available under MIT or Apache-2.0. Its fixture writer, reader and verification tests are in `src/circuit.rs`, and all four files are in the published archive. The pinned Halo2 0.4.1 source is revision `8fa89d972dab7ee7314b5e1564e35edb5086f955`.
 
 Run from `ci/orchard/verify`. The manifest path passed to the runner comes from the locked registry dependency graph.
 
@@ -14,7 +14,9 @@ reference_manifest="$(
 cargo run --locked --release -- "$reference_manifest"
 ```
 
-The runner reports each proof only after both verification implementations accept it. Success concludes with `Verified 3 pinned Orchard proofs with official and product verifiers`. The run covers the fixed circuit and both NU6.3 circuit-level cross-address flags.
+The runner reports each proof only after both verification implementations accept it. Success concludes with `Verified 4 pinned Orchard proofs with official and product verifiers`. The run covers the fixed circuit, both NU6.3 circuit-level cross-address flags, and the archived pre-NU6.2 proof under the historical verifier and product wire version 0.
+
+The historical registry fixture is separate from the product's two archived Orchard KATs. Its instance row 9 is zero, while the product's `orchard_test2_vectors` KAT pairs row 9 equal to one with its original proof.
 
 ## Product source projection
 
