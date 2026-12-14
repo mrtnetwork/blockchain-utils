@@ -29,48 +29,67 @@ pub enum CValue {
     Future(CFuture),
 }
 
-/// Load one operand as a circuit value. Registers clone the
-/// stored value; `caller`/`signer` wrap the supplied addresses;
-/// everything else (literals, register fields, mapping
-/// accesses, program id, block height, identifiers) is
-/// unsupported in this subset.
-fn load_operand(
-    regs: &[Option<CValue>],
-    operand: &Operand,
-    caller: &CAddress,
-    signer: &CAddress,
-) -> Result<CValue, ExecError> {
-    match operand {
-        Operand::Register(n) => regs
-            .get(*n as usize)
-            .cloned()
-            .flatten()
-            .ok_or(ExecError::Unsupported),
-        Operand::Caller => Ok(CValue::Address(caller.clone())),
-        Operand::Signer => Ok(CValue::Address(signer.clone())),
-        _ => Err(ExecError::Unsupported),
+impl CValue {
+    fn plaintext_type(&self) -> Option<&'static str> {
+        match self {
+            Self::Address(_) => Some("address"),
+            Self::U64(_) => Some("u64"),
+            Self::Field(_) => Some("field"),
+            Self::Bool(_) => Some("boolean"),
+            Self::Scalar(_) => Some("scalar"),
+            Self::Group(_) => Some("group"),
+            Self::Future(_) => None,
+        }
     }
 }
 
-/// Load one operand as a circuit value, additionally admitting
-/// `U64`/`Field`/`Bool` literals as constants for assertions and
-/// arithmetic. Registers clone the stored value.
-/// `caller`/`signer` wrap the supplied addresses.
-fn load_value_operand(
-    b: &Builder,
-    regs: &[Option<CValue>],
-    operand: &Operand,
-    caller: &CAddress,
-    signer: &CAddress,
-) -> Result<CValue, ExecError> {
+enum ResolvedOperand<'a> {
+    Register(&'a CValue),
+    Address(&'a CAddress),
+    Literal(&'a Literal),
+}
+
+impl ResolvedOperand<'_> {
+    fn plaintext_type(&self) -> Option<&'static str> {
+        match self {
+            Self::Register(value) => value.plaintext_type(),
+            Self::Address(_) => Some("address"),
+            Self::Literal(Literal::U64(_)) => Some("u64"),
+            Self::Literal(Literal::Field(_)) => Some("field"),
+            Self::Literal(Literal::Bool(_)) => Some("boolean"),
+            Self::Literal(_) => None,
+        }
+    }
+
+    fn load(self, b: &Builder) -> Result<CValue, ExecError> {
+        match self {
+            Self::Register(value) => Ok(value.clone()),
+            Self::Address(address) => Ok(CValue::Address(address.clone())),
+            Self::Literal(Literal::U64(value)) => Ok(CValue::U64(CU64::new_constant(b, *value))),
+            Self::Literal(Literal::Field(value)) => Ok(CValue::Field(b.constant(*value))),
+            Self::Literal(Literal::Bool(value)) => Ok(CValue::Bool(b.const_bool(*value))),
+            Self::Literal(_) => Err(ExecError::Unsupported),
+        }
+    }
+}
+
+fn resolve_operand<'a>(
+    regs: &'a [Option<CValue>],
+    operand: &'a Operand,
+    caller: &'a CAddress,
+    signer: &'a CAddress,
+) -> Result<ResolvedOperand<'a>, ExecError> {
     match operand {
-        Operand::Literal(literal) => match literal {
-            Literal::U64(v) => Ok(CValue::U64(CU64::new_constant(b, *v))),
-            Literal::Field(v) => Ok(CValue::Field(b.constant(*v))),
-            Literal::Bool(v) => Ok(CValue::Bool(b.const_bool(*v))),
-            _ => Err(ExecError::Unsupported),
-        },
-        other => load_operand(regs, other, caller, signer),
+        Operand::Register(register) => usize::try_from(*register)
+            .ok()
+            .and_then(|index| regs.get(index))
+            .and_then(Option::as_ref)
+            .map(ResolvedOperand::Register)
+            .ok_or(ExecError::Unsupported),
+        Operand::Caller => Ok(ResolvedOperand::Address(caller)),
+        Operand::Signer => Ok(ResolvedOperand::Address(signer)),
+        Operand::Literal(literal) => Ok(ResolvedOperand::Literal(literal)),
+        _ => Err(ExecError::Unsupported),
     }
 }
 
@@ -107,11 +126,21 @@ fn execute_assert(
     caller: &CAddress,
     signer: &CAddress,
 ) -> Result<(), ExecError> {
-    if instr.operands.len() != 2 {
+    let [a, other] = instr.operands.as_slice() else {
+        return Err(ExecError::Unsupported);
+    };
+    if instr.dest.is_some() {
         return Err(ExecError::Unsupported);
     }
-    let a = load_value_operand(b, regs, &instr.operands[0], caller, signer)?;
-    let other = load_value_operand(b, regs, &instr.operands[1], caller, signer)?;
+    let a = resolve_operand(regs, a, caller, signer)?;
+    let other = resolve_operand(regs, other, caller, signer)?;
+    let ty = a.plaintext_type();
+    if !matches!(ty, Some("u64" | "field" | "address" | "boolean")) || ty != other.plaintext_type()
+    {
+        return Err(ExecError::Unsupported);
+    }
+    let a = a.load(b)?;
+    let other = other.load(b)?;
     let result = if instr.opcode == "assert.eq" {
         value_is_equal(b, &a, &other)?
     } else {
@@ -123,58 +152,95 @@ fn execute_assert(
 
 fn execute_checked_u64(
     b: &mut Builder,
-    regs: &mut Vec<Option<CValue>>,
+    regs: &[Option<CValue>],
     instr: &Instruction,
     caller: &CAddress,
     signer: &CAddress,
-) -> Result<(), ExecError> {
-    let dest = instr.dest.ok_or(ExecError::Unsupported)?;
-    if instr.operands.len() != 2 {
+) -> Result<CValue, ExecError> {
+    let [a, other] = instr.operands.as_slice() else {
+        return Err(ExecError::Unsupported);
+    };
+    let a = resolve_operand(regs, a, caller, signer)?;
+    let other = resolve_operand(regs, other, caller, signer)?;
+    if a.plaintext_type() != Some("u64") || other.plaintext_type() != Some("u64") {
         return Err(ExecError::Unsupported);
     }
-    let subtract = instr.opcode == "sub";
-    if subtract {
-        let index = usize::try_from(dest).map_err(|_| ExecError::Unsupported)?;
-        let (assigned, vacant) = regs.split_at_checked(index).ok_or(ExecError::Unsupported)?;
-        if instr.into_mapping.is_some()
-            || instr.cast_type.is_some()
-            || instr.branch_target.is_some()
-            || assigned.iter().any(Option::is_none)
-            || vacant.iter().any(Option::is_some)
-        {
-            return Err(ExecError::Unsupported);
-        }
+    let (CValue::U64(a), CValue::U64(other)) = (a.load(b)?, other.load(b)?) else {
+        return Err(ExecError::Unsupported);
+    };
+    let result = if instr.opcode == "sub" {
+        a.sub_checked(b, &other)?
+    } else {
+        a.add_checked(b, &other)?
+    };
+    Ok(CValue::U64(result))
+}
+
+fn next_register(regs: &[Option<CValue>]) -> Result<usize, ExecError> {
+    let next = regs.iter().position(Option::is_none).unwrap_or(regs.len());
+    if regs[next..].iter().any(Option::is_some) {
+        return Err(ExecError::Unsupported);
     }
-    let a = load_value_operand(b, regs, &instr.operands[0], caller, signer)?;
-    let other = load_value_operand(b, regs, &instr.operands[1], caller, signer)?;
-    match (&a, &other) {
-        (CValue::U64(x), CValue::U64(y)) => {
-            let result = if subtract {
-                x.sub_checked(b, y)?
-            } else {
-                x.add_checked(b, y)?
-            };
-            store(regs, dest, CValue::U64(result));
-            Ok(())
-        }
-        _ => Err(ExecError::Unsupported),
+    Ok(next)
+}
+
+fn check_modifiers(instr: &Instruction) -> Result<(), ExecError> {
+    if instr.into_mapping.is_some()
+        || instr.cast_type.is_some()
+        || instr.branch_target.is_some()
+        || instr.async_function.is_some() != (instr.opcode == "async")
+    {
+        return Err(ExecError::Unsupported);
+    }
+    Ok(())
+}
+
+fn check_destination(instr: &Instruction, next: usize) -> Result<(), ExecError> {
+    if instr.dest.and_then(|index| usize::try_from(index).ok()) != Some(next) {
+        return Err(ExecError::Unsupported);
+    }
+    Ok(())
+}
+
+fn store(regs: &mut Vec<Option<CValue>>, next: usize, value: CValue) {
+    if let Some(slot) = regs.get_mut(next) {
+        *slot = Some(value);
+    } else {
+        regs.push(Some(value));
     }
 }
 
-fn store(regs: &mut Vec<Option<CValue>>, index: u32, value: CValue) {
-    let idx = index as usize;
-    if regs.len() <= idx {
-        regs.resize_with(idx + 1, || None);
+fn async_value(
+    regs: &[Option<CValue>],
+    instr: &Instruction,
+    current_program_id: &str,
+    caller: &CAddress,
+    signer: &CAddress,
+) -> Result<CValue, ExecError> {
+    let function_name = instr
+        .async_function
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .ok_or(ExecError::Unsupported)?;
+    let mut arguments: Vec<CValue> = Vec::with_capacity(instr.operands.len());
+    for operand in &instr.operands {
+        let value = match resolve_operand(regs, operand, caller, signer)? {
+            ResolvedOperand::Register(CValue::Scalar(_) | CValue::Group(_))
+            | ResolvedOperand::Literal(_) => return Err(ExecError::Unsupported),
+            ResolvedOperand::Register(value) => value.clone(),
+            ResolvedOperand::Address(address) => CValue::Address(address.clone()),
+        };
+        arguments.push(value);
     }
-    regs[idx] = Some(value);
+    Ok(CValue::Future(CFuture {
+        program_id: current_program_id.to_string(),
+        function_name: function_name.to_string(),
+        arguments,
+    }))
 }
 
-/// Execute one `async` instruction: load its argument operands,
-/// build the future, and store it into the destination register.
-/// The builder is unused (async execution is constraint free);
-/// it is kept in the signature for uniformity with future
-/// operations. Any other opcode yields
-/// [`ExecError::Unsupported`].
+/// Execute one `async` instruction without adding constraints. Its destination
+/// must be the next unassigned register in the contiguous register file.
 pub fn execute_async(
     _b: &mut Builder,
     regs: &mut Vec<Option<CValue>>,
@@ -186,28 +252,17 @@ pub fn execute_async(
     if instr.opcode != "async" {
         return Err(ExecError::Unsupported);
     }
-    let function_name = instr.async_function.clone().ok_or(ExecError::Unsupported)?;
-    let dest = instr.dest.ok_or(ExecError::Unsupported)?;
-    let mut arguments: Vec<CValue> = Vec::with_capacity(instr.operands.len());
-    for operand in &instr.operands {
-        // The subset admits only plaintext-valued arguments
-        // (every `CValue` variant is one at this stage; records
-        // are not represented).
-        arguments.push(load_operand(regs, operand, caller, signer)?);
-    }
-    let future = CFuture {
-        program_id: current_program_id.to_string(),
-        function_name,
-        arguments,
-    };
-    store(regs, dest, CValue::Future(future));
+    check_modifiers(instr)?;
+    let next = next_register(regs)?;
+    check_destination(instr, next)?;
+    let future = async_value(regs, instr, current_program_id, caller, signer)?;
+    store(regs, next, future);
     Ok(())
 }
 
-/// Execute a function body's instructions into `regs` (starting
-/// from the caller-supplied input registers). Only `async`,
-/// `assert.eq`/`assert.neq`, and checked `add` and `sub` on `U64` are
-/// supported. Subtraction writes the next contiguous unassigned register.
+/// Execute the supported instructions starting from the declared plaintext
+/// inputs. An occupied input prefix may be followed by preallocated empty slots.
+/// Each instruction that writes a register uses the next contiguous locator.
 pub fn execute_function_body(
     b: &mut Builder,
     func: &Function,
@@ -216,13 +271,39 @@ pub fn execute_function_body(
     caller: &CAddress,
     signer: &CAddress,
 ) -> Result<(), ExecError> {
-    for instr in &func.instructions {
-        match instr.opcode.as_str() {
-            "async" => execute_async(b, regs, instr, current_program_id, caller, signer)?,
-            "assert.eq" | "assert.neq" => execute_assert(b, regs, instr, caller, signer)?,
-            "add" | "sub" => execute_checked_u64(b, regs, instr, caller, signer)?,
-            _ => return Err(ExecError::Unsupported),
+    let mut next = next_register(regs)?;
+    if next != func.inputs.len() {
+        return Err(ExecError::Unsupported);
+    }
+    for (index, ((register, ty), value)) in func.inputs.iter().zip(regs.iter()).enumerate() {
+        if usize::try_from(*register).ok() != Some(index)
+            || value.as_ref().and_then(CValue::plaintext_type) != Some(ty.path.as_str())
+        {
+            return Err(ExecError::Unsupported);
         }
+    }
+    for instr in &func.instructions {
+        check_modifiers(instr)?;
+        let value = match instr.opcode.as_str() {
+            "async" => {
+                check_destination(instr, next)?;
+                if instr.async_function.as_deref() != Some(func.name.as_str()) {
+                    return Err(ExecError::Unsupported);
+                }
+                async_value(regs, instr, current_program_id, caller, signer)?
+            }
+            "assert.eq" | "assert.neq" => {
+                execute_assert(b, regs, instr, caller, signer)?;
+                continue;
+            }
+            "add" | "sub" => {
+                check_destination(instr, next)?;
+                execute_checked_u64(b, regs, instr, caller, signer)?
+            }
+            _ => return Err(ExecError::Unsupported),
+        };
+        store(regs, next, value);
+        next += 1;
     }
     Ok(())
 }
