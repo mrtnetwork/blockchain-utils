@@ -77,7 +77,7 @@ fn check_decoded_counts(side: &str, counts: [usize; 6]) -> Result<()> {
 pub(crate) struct Loaded {
     pub official: groth16::Parameters<Bls12>,
     pub product: ZcashParameters,
-    #[cfg(any(feature = "native-verify", feature = "wasm-verify"))]
+    #[cfg(any(feature = "native-verify", feature = "wasm-verify", feature = "native-prove"))]
     pub bytes: Vec<u8>,
 }
 
@@ -121,7 +121,7 @@ pub(crate) fn load(path: &Path) -> Result<Loaded> {
     Ok(Loaded {
         official,
         product,
-        #[cfg(any(feature = "native-verify", feature = "wasm-verify"))]
+        #[cfg(any(feature = "native-verify", feature = "wasm-verify", feature = "native-prove"))]
         bytes,
     })
 }

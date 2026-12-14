@@ -6,7 +6,9 @@ use bls12_381::{Bls12, Scalar as ReferenceScalar};
 use bu_core::rng::ChaCha20Rng;
 use bu_curves::curve::bls::Scalar as ProductScalar;
 use bu_groth16::groth16::{Groth16Error, VerifyingKey as ProductVerifyingKey, ZcashProofBytes};
-use bu_zcash::sapling::{prove_spend_under_ceremony_params_with_randomness, verify_with_scalars};
+#[cfg(not(feature = "native-prove"))]
+use bu_zcash::sapling::prove_spend_under_ceremony_params_with_randomness;
+use bu_zcash::sapling::verify_with_scalars;
 use group::ff::Field;
 
 #[path = "../../spend-oracle/src/fixture.rs"]
@@ -17,11 +19,15 @@ mod parameters;
 #[path = "../../wasm-verify/bridge.rs"]
 mod wasm_verify;
 
-use fixture::{Fixture, DEPTH, INPUT_LABELS};
+#[cfg(not(feature = "native-prove"))]
+use fixture::DEPTH;
+use fixture::{Fixture, INPUT_LABELS};
 
 const PROOF_BYTES: usize = 192;
 const PUBLIC_FIELDS: usize = 7;
 const ANCHOR_INDEX: usize = 4;
+#[cfg(feature = "native-prove")]
+const C_PROVE_FIXTURE_SEED: [u8; 32] = [0x6b; 32];
 
 fn fixture_blinders(seed: &[u8; 32]) -> [ReferenceScalar; 2] {
     let mut rng = ChaCha20Rng::from_seed(seed);
@@ -117,7 +123,10 @@ fn main() -> Result<()> {
 
     // Domain-separated deterministic streams for this public synthetic test.
     let official_blinders = fixture_blinders(&[0x5c; 32]);
+    #[cfg(not(feature = "native-prove"))]
     let product_blinders = fixture_blinders(&[0xc5; 32]);
+    #[cfg(feature = "native-prove")]
+    let product_blinders = fixture_blinders(&C_PROVE_FIXTURE_SEED);
     ensure!(
         official_blinders[0] != official_blinders[1]
             && product_blinders[0] != product_blinders[1]
@@ -127,6 +136,7 @@ fn main() -> Result<()> {
         "Spend fixture uses repeated proof blinders"
     );
     let [r_official, s_official] = official_blinders;
+    #[cfg(not(feature = "native-prove"))]
     let [r_product, s_product] = product_blinders.map(product_scalar);
     let official_proof = groth16::create_proof(reference, &official_params, r_official, s_official)
         .context("official Sapling Spend proof creation")?;
@@ -137,31 +147,50 @@ fn main() -> Result<()> {
         .try_into()
         .map_err(|_| anyhow!("official Sapling Spend proof length"))?;
 
-    let (product_proof, product_public) = prove_spend_under_ceremony_params_with_randomness(
-        product_params,
-        &product,
-        DEPTH,
-        &r_product,
-        &s_product,
-    )
-    .map_err(|error| anyhow!("product Sapling Spend proof creation: {error:?}"))?;
-    let product_wire = ZcashProofBytes::encode(&product_proof)
-        .map_err(|error| anyhow!("product encode: {error:?}"))?;
+    #[cfg(not(feature = "native-prove"))]
+    let (product_wire, product_public) = {
+        let (product_proof, product_public) = prove_spend_under_ceremony_params_with_randomness(
+            product_params,
+            &product,
+            DEPTH,
+            &r_product,
+            &s_product,
+        )
+        .map_err(|error| anyhow!("product Sapling Spend proof creation: {error:?}"))?;
+        let product_wire = ZcashProofBytes::encode(&product_proof)
+            .map_err(|error| anyhow!("product encode: {error:?}"))?;
+        (product_wire, product_public)
+    };
+    #[cfg(feature = "native-prove")]
+    let (product_wire, product_public_le) = {
+        drop(product_params);
+        sapling_native_verify::prove_spend(&loaded.bytes, &product, &C_PROVE_FIXTURE_SEED)?
+    };
     ensure!(
         official_wire != product_wire,
         "Spend fixture proofs must be distinct"
     );
 
-    ensure!(
-        product_public.len() == PUBLIC_FIELDS,
-        "wrong product Spend public input count"
-    );
-    for ((label, expected), actual) in INPUT_LABELS[1..].iter().zip(public).zip(product_public) {
-        let mut bytes = [0; 32];
-        actual.to_bytes_le(&mut bytes);
+    #[cfg(not(feature = "native-prove"))]
+    {
         ensure!(
-            bytes == expected.to_bytes(),
-            "product Spend input mismatch at {label}"
+            product_public.len() == PUBLIC_FIELDS,
+            "wrong product Spend public input count"
+        );
+        for ((label, expected), actual) in INPUT_LABELS[1..].iter().zip(public).zip(product_public) {
+            let mut bytes = [0; 32];
+            actual.to_bytes_le(&mut bytes);
+            ensure!(
+                bytes == expected.to_bytes(),
+                "product Spend input mismatch at {label}"
+            );
+        }
+    }
+    #[cfg(feature = "native-prove")]
+    for ((label, expected), actual) in INPUT_LABELS[1..].iter().zip(public).zip(product_public_le) {
+        ensure!(
+            actual == expected.to_bytes(),
+            "native C Spend input mismatch at {label}"
         );
     }
     println!("Matched 7 canonical Sapling Spend public inputs");
@@ -196,5 +225,7 @@ fn main() -> Result<()> {
         &product_wire,
         &public.map(|field| field.to_bytes()),
     )?;
+    #[cfg(feature = "native-prove")]
+    println!("Created a 192-byte Sapling Spend proof through native C ABI and cross-verified it with 224 public input bytes");
     Ok(())
 }

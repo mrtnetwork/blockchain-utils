@@ -624,6 +624,7 @@ name = "sapling-native-verify"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bu-core",
  "bu-curves",
  "bu-groth16",
  "bu-zcash",

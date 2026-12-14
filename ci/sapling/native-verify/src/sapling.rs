@@ -241,5 +241,5 @@ pub unsafe extern "C" fn bu_sapling_has_output_params(
     BU_SAPLING_OK
 }
 
-#[cfg(feature = "output-prove")]
+#[cfg(any(feature = "output-prove", feature = "spend-prove"))]
 pub(crate) mod prove;

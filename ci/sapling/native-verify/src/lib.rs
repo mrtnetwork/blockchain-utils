@@ -352,7 +352,12 @@ pub fn verify_spend(
 
 #[cfg(feature = "output-prove")]
 mod output;
-#[cfg(feature = "output-prove")]
+#[cfg(any(feature = "output-prove", feature = "spend-prove"))]
 mod rng;
 #[cfg(feature = "output-prove")]
 pub use output::prove_output;
+
+#[cfg(feature = "spend-prove")]
+mod spend;
+#[cfg(feature = "spend-prove")]
+pub use spend::prove_spend;
