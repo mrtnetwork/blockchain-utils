@@ -1,12 +1,20 @@
 //! Native authorization used by the credits reference comparison.
 
-use bu_curves::curve::edwards_bls12::EdwardsBls12Point;
+use bu_curves::curve::{bls12_377::Fr, edwards_bls12::EdwardsBls12Point};
 
 use crate::builder::ExecError;
 use crate::elligator2::hash_to_group_value;
 use crate::poseidon::domain_fr_from_bytes;
+use crate::request::{CInputValue, RequestInputs};
 
 mod authorization;
+mod private_to_public;
+
+use authorization::r_from_nonce;
+pub use private_to_public::{
+    prepare_private_to_public, prove_private_to_public, MainnetPrivateToPublicProofKeys,
+    PreparedPrivateToPublicPackage, PrivateToPublicPackageInputs, ProvedPrivateToPublicPackage,
+};
 pub use authorization::{authorize, authorize_credits, authorize_with_r, AuthorizedTransition, CreditsCall};
 
 /// The program address point (`ProgramID::to_address`):
@@ -20,4 +28,29 @@ fn program_parent_point(program_id: &str) -> Result<EdwardsBls12Point, ExecError
         domain_fr_from_bytes(network.as_bytes()),
     ];
     hash_to_group_value::<4>(&inputs)
+}
+
+fn request_inputs(
+    parent: &EdwardsBls12Point,
+    auth: &AuthorizedTransition,
+    inputs: &[CInputValue],
+    function_id: &Fr,
+) -> RequestInputs {
+    RequestInputs {
+        signer: auth.signer,
+        parent: *parent,
+        tpk: auth.tpk,
+        inputs: inputs.to_vec(),
+        input_ids: auth.input_ids.clone(),
+        challenge: auth.challenge,
+        response: auth.response,
+        pk_sig: auth.pk_sig,
+        pr_sig: auth.pr_sig,
+        sk_tag: auth.sk_tag,
+        tvk: auth.tvk,
+        tcm: auth.tcm,
+        scm: auth.scm,
+        is_root: true,
+        function_id: *function_id,
+    }
 }

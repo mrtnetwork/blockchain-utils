@@ -334,7 +334,6 @@ impl Fr {
         }
         self.pow_le(&e)
     }
-    /// Branchless exponentiation; `exp` limbs are little-endian.
     /// Returns the even square root and a validity bit using fixed-schedule Tonelli–Shanks.
     /// The validity bit is one for squares, including zero. Callers use the root
     /// only when that bit is set.
@@ -383,6 +382,7 @@ impl Fr {
         (Self::ct_select(bytes[0] & 1, &root.neg(), &root), valid)
     }
 
+    /// Branchless exponentiation; `exp` limbs are little-endian.
     pub fn pow_le(&self, exp: &[u64; 4]) -> Self {
         // Branchless ladder (public exponent, secret base).
         let mut base = *self;

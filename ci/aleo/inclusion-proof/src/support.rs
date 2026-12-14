@@ -137,14 +137,27 @@ fn convert_g1_slice(points: &[G1Affine]) -> Result<Vec<G1Point>> {
 pub fn official_params(
     circuits: &[(&CircuitVerifyingKey<Bls12_377>, &R1cs)],
 ) -> Result<AleoParams> {
-    let mut prefix_len = 0;
-    let mut bounds = Vec::new();
+    let mut minimum_prefix = 0;
+    let mut keys = Vec::with_capacity(circuits.len());
     for (key, r1cs) in circuits {
         check_shape(key, r1cs)?;
         let capacity = required_prover_g1_powers(AleoMode::Hiding, r1cs)
             .map_err(|err| anyhow!("BU proving capacity: {err:?}"))?;
+        minimum_prefix = minimum_prefix.max(capacity);
+        keys.push(*key);
+    }
+    official_params_for_keys(&keys, minimum_prefix)
+}
+
+pub fn official_params_for_keys(
+    keys: &[&CircuitVerifyingKey<Bls12_377>],
+    minimum_prefix: usize,
+) -> Result<AleoParams> {
+    let mut prefix_len = minimum_prefix;
+    let mut bounds = Vec::new();
+    for key in keys {
         let official_capacity = key.circuit_info.max_degree::<SnarkFr, VarunaHidingMode>()? + 1;
-        prefix_len = prefix_len.max(capacity).max(official_capacity);
+        prefix_len = prefix_len.max(official_capacity);
         bounds.extend(InclusionAhp::get_degree_bounds(&key.circuit_info)?);
     }
     bounds.sort_unstable();

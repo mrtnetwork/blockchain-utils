@@ -346,7 +346,7 @@ pub fn authorize_credits(
     authorize_credits_with_r(private_key, &r, call)
 }
 
-fn authorize_credits_with_r(
+pub(super) fn authorize_credits_with_r(
     private_key: &AleoPrivateKey,
     r: &EdwardsBls12Scalar,
     call: &CreditsCall,

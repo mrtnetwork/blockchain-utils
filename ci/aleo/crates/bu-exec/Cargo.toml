@@ -11,5 +11,6 @@ alloc = []
 aleo = []
 
 [dependencies]
+bu-core = { path = "../bu-core" }
 bu-curves = { path = "../bu-curves" }
 bu-varuna = { path = "../bu-varuna" }

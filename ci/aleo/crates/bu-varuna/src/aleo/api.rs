@@ -1092,6 +1092,13 @@ pub struct AleoProvingKey {
     index_commitments: [Commitment; 12],
 }
 
+impl AleoProvingKey {
+    /// Index commitments in the order used by the proof transcript.
+    pub fn index_commitments(&self) -> &[Commitment; 12] {
+        &self.index_commitments
+    }
+}
+
 
 
 
@@ -1961,6 +1968,13 @@ pub struct AleoBatchProvingKey {
     params: Arc<AleoParams>,
     mode: AleoMode,
     keys: Vec<AleoProvingKey>,
+}
+
+impl AleoBatchProvingKey {
+    /// Index commitments in prepared circuit order, each in transcript order.
+    pub fn index_commitments(&self) -> impl ExactSizeIterator<Item = &[Commitment; 12]> {
+        self.keys.iter().map(AleoProvingKey::index_commitments)
+    }
 }
 
 

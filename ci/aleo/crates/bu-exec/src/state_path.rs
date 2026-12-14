@@ -38,8 +38,13 @@ use bu_curves::curve::bls12_377::Fr;
 use crate::bech32m;
 #[cfg(test)]
 use crate::bhp::bhp512_hash_value;
+use crate::bhp::bhp512_hash_value;
+use crate::bhp1024::bhp1024_hash_value;
 use crate::builder::ExecError;
-use crate::ids::{empty_hash, field_bits_le, merkle_root_bhp};
+use crate::ids::{
+    empty_hash, field_bits_le, hash_children, hash_leaf, merkle_root_bhp, transaction_leaf_bits,
+    versioned_transition_leaf_bits, RECORD_VARIANT, TRANSACTION_LEAF_EXECUTION_VARIANT,
+};
 
 
 pub const BLOCKS_DEPTH: u8 = 32;
@@ -303,19 +308,98 @@ fn header_leaf_bits(leaf: &HeaderLeafValue) -> Vec<bool> {
     bits
 }
 
-#[cfg(test)]
 fn transition_leaf_bits_for(leaf: &TransitionLeafValue) -> Vec<bool> {
-    let mut bits = Vec::with_capacity(24 + 253);
-    for byte in [leaf.version, leaf.index, leaf.variant] {
-        for i in 0..8 {
-            bits.push((byte >> i) & 1 == 1);
-        }
+    versioned_transition_leaf_bits(leaf.version, leaf.index, leaf.variant, &leaf.id)
+}
+
+fn check_path(
+    path: &MerklePathValue,
+    depth: u8,
+    leaf: &[bool],
+    root: &Fr,
+) -> Result<(), ExecError> {
+    validate_path(path, depth)?;
+    let mut current = hash_leaf(leaf);
+    for (level, sibling) in path.path.iter().enumerate() {
+        current = if path.leaf_index >> level & 1 == 0 {
+            hash_children(&current, sibling)
+        } else {
+            hash_children(sibling, &current)
+        };
     }
-    bits.extend(field_bits_le(&leaf.id));
-    bits
+    if fr_eq(&current, root) {
+        Ok(())
+    } else {
+        Err(ExecError::ConstraintUnsatisfied)
+    }
 }
 
 impl StatePathValue {
+    /// Authenticate the record commitment against the independently supplied
+    /// global root before preparing a global inclusion witness.
+    pub(crate) fn verify_global_record(&self, root: &Fr, commitment: &Fr) -> Result<(), ExecError> {
+        self.transition_leaf.validate()?;
+        if root.is_zero()
+            || !fr_eq(root, &self.global_state_root)
+            || !fr_eq(commitment, &self.transition_leaf.id)
+            || self.transition_leaf.variant != RECORD_VARIANT
+            || self.transaction_leaf.variant != TRANSACTION_LEAF_EXECUTION_VARIANT
+            || self.header_leaf.index != 1
+            || self.transition_path.leaf_index != u64::from(self.transition_leaf.index)
+            || self.transaction_path.leaf_index != u64::from(self.transaction_leaf.index)
+            || self.header_path.leaf_index != u64::from(self.header_leaf.index)
+        {
+            return Err(ExecError::ConstraintUnsatisfied);
+        }
+
+        let mut transition_preimage = field_bits_le(&self.transition_root);
+        transition_preimage.extend(field_bits_le(&self.tcm));
+        let transition_id = bhp512_hash_value(&transition_preimage);
+        let mut block_preimage = field_bits_le(&self.previous_block_hash);
+        block_preimage.extend(field_bits_le(&self.header_root));
+        let block_hash = bhp1024_hash_value(&block_preimage);
+        if !fr_eq(&transition_id, &self.transaction_leaf.id)
+            || !fr_eq(&block_hash, &self.block_hash)
+        {
+            return Err(ExecError::ConstraintUnsatisfied);
+        }
+
+        check_path(
+            &self.transition_path,
+            TRANSITION_DEPTH,
+            &transition_leaf_bits_for(&self.transition_leaf),
+            &self.transition_root,
+        )?;
+        check_path(
+            &self.transaction_path,
+            TRANSACTION_DEPTH,
+            &transaction_leaf_bits(
+                self.transaction_leaf.variant,
+                self.transaction_leaf.index,
+                &transition_id,
+            ),
+            &self.transaction_id,
+        )?;
+        check_path(
+            &self.transactions_path,
+            TRANSACTIONS_DEPTH,
+            &field_bits_le(&self.transaction_id),
+            &self.header_leaf.id,
+        )?;
+        check_path(
+            &self.header_path,
+            HEADER_DEPTH,
+            &header_leaf_bits(&self.header_leaf),
+            &self.header_root,
+        )?;
+        check_path(
+            &self.block_path,
+            BLOCKS_DEPTH,
+            &field_bits_le(&block_hash),
+            root,
+        )
+    }
+
 
     pub fn to_bytes_le(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(2448);

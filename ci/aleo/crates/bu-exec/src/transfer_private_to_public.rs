@@ -15,7 +15,7 @@ use crate::values::{CAddress, CU64};
 
 const PROGRAM_ID: &str = "credits.aleo";
 const FUNCTION_NAME: &str = "transfer_private_to_public";
-const CHANGE_REGISTER: u64 = 4;
+pub(crate) const CHANGE_REGISTER: u64 = 4;
 
 /// The authorized request, change record, finalize future, and public output IDs.
 pub struct TransferPrivateToPublicCircuit {
