@@ -14,3 +14,6 @@ halo2_proofs = { version = "=0.4.1", default-features = false }
 orchard = { version = "=0.16.0", default-features = false, features = ["circuit"] }
 pasta_curves = "=0.6.1"
 sha2 = "=0.10.9"
+
+[features]
+native-fixed-verify = []
