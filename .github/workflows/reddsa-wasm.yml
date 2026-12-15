@@ -1,0 +1,41 @@
+name: RedDSA generated WASM transport
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  reddsa-wasm:
+    if: ${{ contains(github.event.head_commit.message, '[test-reddsa-wasm]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check all four RedDSA domains through generated Node bindings
+        working-directory: ci/reddsa/wasm-verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_dir="$(mktemp -d "$RUNNER_TEMP/reddsa-wasm.XXXXXXXX")"
+          trap 'rm -rf -- "$run_dir"' EXIT
+          if ! bash prepare-node.sh "$run_dir/build" > "$run_dir/stdout"; then
+            echo 'RedDSA generated WASM check failed' >&2
+            exit 1
+          fi
+          cat > "$run_dir/expected" <<'EXPECTED'
+          Matched generated RedDSA WASM to the native C baseline and current fixture for Jubjub SpendAuth
+          Matched generated RedDSA WASM to the native C baseline and current fixture for Jubjub Binding
+          Matched generated RedDSA WASM to the native C baseline and current fixture for Pallas SpendAuth
+          Matched generated RedDSA WASM to the native C baseline and current fixture for Pallas Binding
+          Checked RedDSA WASM input preservation and signing errors versus verification false
+          EXPECTED
+          if ! cmp -s "$run_dir/stdout" "$run_dir/expected"; then
+            echo 'Unexpected RedDSA generated WASM result markers' >&2
+            exit 1
+          fi
+          cat "$run_dir/stdout"
