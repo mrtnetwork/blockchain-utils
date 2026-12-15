@@ -23,7 +23,7 @@ use sapling_crypto::{
 #[path = "../../published_loader.rs"]
 mod published_loader;
 
-#[cfg(feature = "wasm-verify")]
+#[cfg(any(feature = "wasm-verify", feature = "published-bridges"))]
 #[path = "../../wasm-verify/bridge.rs"]
 mod wasm_verify;
 
@@ -269,6 +269,8 @@ fn main() -> Result<()> {
     let official_proof =
         groth16::create_proof(official_witness, &official_params, r_official, s_official)
             .context("official Sapling Output proof creation")?;
+    #[cfg(feature = "published-bridges")]
+    drop(official_params);
     let mut official_wire = Vec::with_capacity(PROOF_BYTES);
     official_proof.write(&mut official_wire)?;
     let official_wire: [u8; PROOF_BYTES] = official_wire
@@ -332,10 +334,20 @@ fn main() -> Result<()> {
     )?;
     println!("Rejected altered Sapling Output public input with both verifiers for both proofs");
     println!("Verified Sapling Output ceremony interoperability");
-    #[cfg(feature = "native-verify")]
+    #[cfg(all(feature = "native-verify", not(feature = "published-bridges")))]
     sapling_native_verify::verify_output(&parameters, &official_wire, &native_wire, &public_le)?;
-    #[cfg(feature = "wasm-verify")]
+    #[cfg(all(feature = "wasm-verify", not(feature = "published-bridges")))]
     wasm_verify::verify(&parameters, &official_wire, &native_wire, &public_le)?;
+    #[cfg(feature = "published-bridges")]
+    {
+        sapling_native_verify::verify_published_output(
+            &parameters,
+            &official_wire,
+            &native_wire,
+            &public_le,
+        )?;
+        wasm_verify::verify_published(&parameters, &official_wire, &native_wire, &public_le)?;
+    }
     #[cfg(feature = "native-prove")]
     println!("Created a 192-byte Sapling Output proof through native C ABI and cross-verified it with 160 public input bytes");
     #[cfg(feature = "published-loader")]

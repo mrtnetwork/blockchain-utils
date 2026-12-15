@@ -14,13 +14,15 @@ jobs:
           || contains(github.event.head_commit.message, '[test-sapling-native-verify]')
           || contains(github.event.head_commit.message, '[test-sapling-wasm-verify]')
           || contains(github.event.head_commit.message, '[test-sapling-native-prove-spend]')
-          || contains(github.event.head_commit.message, '[test-sapling-published-loader]') }}
+          || contains(github.event.head_commit.message, '[test-sapling-published-loader]')
+          || contains(github.event.head_commit.message, '[test-sapling-published-bridges]') }}
     env:
       SAPLING_VERIFY_MODE: >-
-        ${{ contains(github.event.head_commit.message, '[test-sapling-published-loader]') && 'published-loader'
-            || (contains(github.event.head_commit.message, '[test-sapling-native-prove-spend]') && 'native-prove'
-                || (contains(github.event.head_commit.message, '[test-sapling-wasm-verify]') && 'wasm'
-                    || (contains(github.event.head_commit.message, '[test-sapling-native-verify]') && 'native' || 'ceremony'))) }}
+        ${{ contains(github.event.head_commit.message, '[test-sapling-published-bridges]') && 'published-bridges'
+            || (contains(github.event.head_commit.message, '[test-sapling-published-loader]') && 'published-loader'
+                || (contains(github.event.head_commit.message, '[test-sapling-native-prove-spend]') && 'native-prove'
+                    || (contains(github.event.head_commit.message, '[test-sapling-wasm-verify]') && 'wasm'
+                        || (contains(github.event.head_commit.message, '[test-sapling-native-verify]') && 'native' || 'ceremony')))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -38,6 +40,7 @@ jobs:
             wasm) features=(--features wasm-verify) ;;
             native-prove) features=(--features native-prove) ;;
             published-loader) features=(--features published-loader) ;;
+            published-bridges) features=(--features published-bridges) ;;
             *) echo 'Invalid Sapling verification mode' >&2; exit 1 ;;
           esac
           run_dir="$(mktemp -d "$RUNNER_TEMP/sapling-spend.XXXXXXXX")"
@@ -45,8 +48,12 @@ jobs:
           stdout="$run_dir/stdout"
           expected="$run_dir/expected"
           trap 'rm -rf -- "$run_dir"' EXIT
-          if [[ "$SAPLING_VERIFY_MODE" == wasm ]]; then
-            bash ../wasm-verify/prepare-node.sh "$run_dir/wasm"
+          if [[ "$SAPLING_VERIFY_MODE" == wasm || "$SAPLING_VERIFY_MODE" == published-bridges ]]; then
+            wasm_options=()
+            if [[ "$SAPLING_VERIFY_MODE" == published-bridges ]]; then
+              wasm_options=(--published)
+            fi
+            bash ../wasm-verify/prepare-node.sh "$run_dir/wasm" "${wasm_options[@]}"
             export SAPLING_WASM_VERIFY_MODULE="$run_dir/wasm/glue/sapling_wasm_verify.js"
           fi
           status="$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
@@ -78,6 +85,9 @@ jobs:
             printf '%s\n' 'Created a 192-byte Sapling Spend proof through native C ABI and cross-verified it with 224 public input bytes' >> "$expected"
           elif [[ "$SAPLING_VERIFY_MODE" == published-loader ]]; then
             printf '%s\n' 'Validated published Sapling Spend parameter tables and verified both proofs with the lean key' >> "$expected"
+          elif [[ "$SAPLING_VERIFY_MODE" == published-bridges ]]; then
+            printf '%s\n' 'Verified Sapling Spend published parameters and both proofs through native C ABI' \
+              'Verified Sapling Spend published parameters and both proofs through WASM' >> "$expected"
           fi
           if ! cmp -s "$stdout" "$expected"; then
             echo "Unexpected Sapling Spend verification markers in $SAPLING_VERIFY_MODE mode" >&2

@@ -9,18 +9,37 @@ const PROOF_BYTES: usize = 192;
 const FIELD_BYTES: usize = 32;
 const OUTPUT_PARAMETER_BYTES: usize = 3_592_860;
 const SPEND_PARAMETER_BYTES: usize = 47_958_396;
-const OUTPUT_MARKER: &str = "Verified Sapling Output ceremony proof bytes through WASM";
-const SPEND_MARKER: &str = "Verified Sapling Spend ceremony proof bytes through WASM";
 
+#[cfg(any(all(feature = "wasm-verify", not(feature = "published-bridges")), test))]
 pub(crate) fn verify<const N: usize>(
     parameters: &[u8],
     official: &[u8; PROOF_BYTES],
     product: &[u8; PROOF_BYTES],
     public: &[[u8; FIELD_BYTES]; N],
 ) -> Result<()> {
-    let (parameter_bytes, header, marker) = match N {
-        5 => (OUTPUT_PARAMETER_BYTES, b"SAV1\x01", OUTPUT_MARKER),
-        7 => (SPEND_PARAMETER_BYTES, b"SAV1\x00", SPEND_MARKER),
+    verify_with_setter(parameters, official, product, public, false)
+}
+
+#[cfg(feature = "published-bridges")]
+pub(crate) fn verify_published<const N: usize>(
+    parameters: &[u8],
+    official: &[u8; PROOF_BYTES],
+    product: &[u8; PROOF_BYTES],
+    public: &[[u8; FIELD_BYTES]; N],
+) -> Result<()> {
+    verify_with_setter(parameters, official, product, public, true)
+}
+
+fn verify_with_setter<const N: usize>(
+    parameters: &[u8],
+    official: &[u8; PROOF_BYTES],
+    product: &[u8; PROOF_BYTES],
+    public: &[[u8; FIELD_BYTES]; N],
+    published: bool,
+) -> Result<()> {
+    let (parameter_bytes, header, circuit) = match N {
+        5 => (OUTPUT_PARAMETER_BYTES, b"SAV1\x01", "Output"),
+        7 => (SPEND_PARAMETER_BYTES, b"SAV1\x00", "Spend"),
         _ => {
             return Err(Error::new(
                 ErrorKind::InvalidData,
@@ -45,6 +64,13 @@ pub(crate) fn verify<const N: usize>(
     let mut command = Command::new("timeout");
     command.args(["--kill-after=5s", "300s", "node"]);
     command.arg(script).arg(glue);
+    let description = if published {
+        command.arg("--published");
+        "published parameters and both proofs"
+    } else {
+        "ceremony proof bytes"
+    };
+    let marker = format!("Verified Sapling {circuit} {description} through WASM");
     relay(
         &mut command,
         &[header, parameters, official, product, public.as_flattened()],

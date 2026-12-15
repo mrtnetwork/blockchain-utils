@@ -19,3 +19,4 @@ groth16-prover = ["bu-curves/groth16-prover", "bu-groth16/groth16-prover", "bu-z
 zcash-sapling = ["groth16-prover", "bu-zcash/zcash-sapling"]
 output-prove = ["dep:bu-core", "bu-zcash/native-prove-abi"]
 spend-prove = ["dep:bu-core", "bu-zcash/native-prove-abi"]
+published-setter = ["bu-zcash/published-sapling-loader"]

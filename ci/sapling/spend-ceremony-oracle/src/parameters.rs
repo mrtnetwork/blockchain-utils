@@ -86,7 +86,12 @@ pub(crate) struct Loaded {
     pub product: ZcashParameters,
     #[cfg(feature = "published-loader")]
     pub lean_key: VerifyingKey,
-    #[cfg(any(feature = "native-verify", feature = "wasm-verify", feature = "native-prove"))]
+    #[cfg(any(
+        feature = "native-verify",
+        feature = "wasm-verify",
+        feature = "native-prove",
+        feature = "published-bridges"
+    ))]
     pub bytes: Vec<u8>,
 }
 
@@ -138,7 +143,12 @@ pub(crate) fn load(path: &Path) -> Result<Loaded> {
         product,
         #[cfg(feature = "published-loader")]
         lean_key,
-        #[cfg(any(feature = "native-verify", feature = "wasm-verify", feature = "native-prove"))]
+        #[cfg(any(
+            feature = "native-verify",
+            feature = "wasm-verify",
+            feature = "native-prove",
+            feature = "published-bridges"
+        ))]
         bytes,
     })
 }

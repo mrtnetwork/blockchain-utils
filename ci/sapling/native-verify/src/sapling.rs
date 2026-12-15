@@ -7,6 +7,8 @@
 
 use alloc::boxed::Box;
 use bu_groth16::groth16::ZcashParameters;
+#[cfg(feature = "published-setter")]
+use bu_zcash::sapling::{load_published_parameters, SaplingParameterKind};
 use bu_zcash::sapling::{
     load_parameters, GROTH_PROOF_SIZE, KIND_OUTPUT, KIND_SPEND, MAX_OUTPUT_VERIFY_INPUTS,
     MAX_SPEND_VERIFY_INPUTS,
@@ -25,6 +27,10 @@ pub struct BuSaplingParams {
     is_spend: bool,
 }
 
+fn new_params_handle(inner: ZcashParameters, is_spend: bool) -> *mut BuSaplingParams {
+    Box::into_raw(Box::new(BuSaplingParams { inner, is_spend }))
+}
+
 unsafe fn load_handle(
     params: *const u8,
     params_len: usize,
@@ -38,13 +44,7 @@ unsafe fn load_handle(
     let bytes = unsafe { core::slice::from_raw_parts(params, params_len) };
     match load_parameters(bytes, false) {
         Ok(params) => {
-            let boxed = Box::new(BuSaplingParams {
-                inner: params,
-                is_spend,
-            });
-            unsafe {
-                *out = Box::into_raw(boxed);
-            }
+            unsafe { *out = new_params_handle(params, is_spend) };
             BU_SAPLING_OK
         }
         Err(_) => BU_SAPLING_ERR_PARSE,
@@ -81,6 +81,43 @@ pub unsafe extern "C" fn bu_sapling_set_output_params(
     out_handle: *mut *mut BuSaplingParams,
 ) -> i32 {
     unsafe { load_handle(params, params_len, false, out_handle) }
+}
+
+/// Authenticate and load the complete published Sapling ceremony file for
+/// `kind` (0 = Spend, 1 = Output). Free a successful handle with
+/// `bu_sapling_params_free`.
+///
+/// Returns `BU_SAPLING_ERR_NULL` for null pointers, `BU_SAPLING_ERR_KIND` for
+/// an unknown kind, or `BU_SAPLING_ERR_PARSE` for a length, digest or decoding
+/// failure. `out_handle` is written only on success.
+///
+/// # Safety
+/// A non-null `params` must address `params_len` initialized readable bytes in
+/// one allocation, with length at most `isize::MAX`, valid and unmodified
+/// during this call. A non-null `out_handle` must be aligned and writable and
+/// must not overlap the input.
+#[cfg(feature = "published-setter")]
+#[no_mangle]
+pub unsafe extern "C" fn bu_sapling_set_published_params(
+    kind: u32,
+    params: *const u8,
+    params_len: usize,
+    out_handle: *mut *mut BuSaplingParams,
+) -> i32 {
+    if params.is_null() || out_handle.is_null() {
+        return BU_SAPLING_ERR_NULL;
+    }
+    let kind = match kind {
+        k if k == KIND_SPEND as u32 => SaplingParameterKind::Spend,
+        k if k == KIND_OUTPUT as u32 => SaplingParameterKind::Output,
+        _ => return BU_SAPLING_ERR_KIND,
+    };
+    let bytes = unsafe { core::slice::from_raw_parts(params, params_len) };
+    let Ok(loaded) = load_published_parameters(bytes, kind) else {
+        return BU_SAPLING_ERR_PARSE;
+    };
+    unsafe { *out_handle = new_params_handle(loaded, kind == SaplingParameterKind::Spend) };
+    BU_SAPLING_OK
 }
 
 #[no_mangle]

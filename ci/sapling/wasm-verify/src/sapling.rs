@@ -12,6 +12,8 @@ use wasm_bindgen::prelude::*;
 
 use super::handles::alloc_id;
 use bu_groth16::groth16::ZcashParameters;
+#[cfg(feature = "published-setter")]
+use bu_zcash::sapling::{load_published_parameters, SaplingParameterKind};
 use bu_zcash::sapling::{
     load_parameters, parse_input_scalars, verify_output_with_params, verify_spend_with_params,
     GROTH_PROOF_SIZE, KIND_OUTPUT, KIND_SPEND, MAX_OUTPUT_VERIFY_INPUTS, MAX_SPEND_VERIFY_INPUTS,
@@ -41,16 +43,20 @@ fn with_params<T>(
     })
 }
 
+fn store_params(loaded: ZcashParameters, is_spend: bool) -> u32 {
+    let id = alloc_id();
+    PARAMS.with(|m| {
+        m.borrow_mut().insert(id, (loaded, is_spend));
+    });
+    id
+}
+
 /// Load Spend ceremony params bytes; returns a handle. Err `bad params` on parse failure.
 #[wasm_bindgen(js_name = saplingSetSpendParams)]
 pub fn sapling_set_spend_params(params: &[u8]) -> Result<u32, JsValue> {
     let bytes = copy(params);
     let loaded = load_parameters(&bytes, false).map_err(|_| JsValue::from_str("bad params"))?;
-    let id = alloc_id();
-    PARAMS.with(|m| {
-        m.borrow_mut().insert(id, (loaded, true));
-    });
-    Ok(id)
+    Ok(store_params(loaded, true))
 }
 
 /// Load Output ceremony params bytes; returns a handle. Err `bad params` on parse failure.
@@ -58,11 +64,25 @@ pub fn sapling_set_spend_params(params: &[u8]) -> Result<u32, JsValue> {
 pub fn sapling_set_output_params(params: &[u8]) -> Result<u32, JsValue> {
     let bytes = copy(params);
     let loaded = load_parameters(&bytes, false).map_err(|_| JsValue::from_str("bad params"))?;
-    let id = alloc_id();
-    PARAMS.with(|m| {
-        m.borrow_mut().insert(id, (loaded, false));
-    });
-    Ok(id)
+    Ok(store_params(loaded, false))
+}
+
+/// Authenticate and load the complete published Sapling ceremony file for
+/// `kind` (0 = Spend, 1 = Output). Free a successful handle with
+/// `saplingParamsFree`.
+///
+/// Throws `bad kind` for an unknown kind or `bad params` for a length, digest
+/// or decoding failure.
+#[cfg(feature = "published-setter")]
+#[wasm_bindgen(js_name = saplingSetPublishedParams)]
+pub fn sapling_set_published_params(kind: u32, params: &[u8]) -> Result<u32, JsValue> {
+    let kind = match kind {
+        k if k == KIND_SPEND as u32 => SaplingParameterKind::Spend,
+        k if k == KIND_OUTPUT as u32 => SaplingParameterKind::Output,
+        _ => return Err(JsValue::from_str("bad kind")),
+    };
+    let loaded = load_published_parameters(params, kind).map_err(|_| JsValue::from_str("bad params"))?;
+    Ok(store_params(loaded, kind == SaplingParameterKind::Spend))
 }
 
 /// Free a params handle.

@@ -19,7 +19,7 @@ mod parameters;
 #[path = "../../published_loader.rs"]
 mod published_loader;
 
-#[cfg(feature = "wasm-verify")]
+#[cfg(any(feature = "wasm-verify", feature = "published-bridges"))]
 #[path = "../../wasm-verify/bridge.rs"]
 mod wasm_verify;
 
@@ -218,20 +218,31 @@ fn main() -> Result<()> {
     )?;
     println!("Rejected altered Sapling Spend anchor with both verifiers for both proofs");
     println!("Verified Sapling Spend ceremony interoperability");
-    #[cfg(feature = "native-verify")]
+    #[cfg(all(feature = "native-verify", not(feature = "published-bridges")))]
     sapling_native_verify::verify_spend(
         &loaded.bytes,
         &official_wire,
         &product_wire,
         &public.map(|field| field.to_bytes()),
     )?;
-    #[cfg(feature = "wasm-verify")]
+    #[cfg(all(feature = "wasm-verify", not(feature = "published-bridges")))]
     wasm_verify::verify(
         &loaded.bytes,
         &official_wire,
         &product_wire,
         &public.map(|field| field.to_bytes()),
     )?;
+    #[cfg(feature = "published-bridges")]
+    {
+        let public_le = public.map(|field| field.to_bytes());
+        sapling_native_verify::verify_published_spend(
+            &loaded.bytes,
+            &official_wire,
+            &product_wire,
+            &public_le,
+        )?;
+        wasm_verify::verify_published(&loaded.bytes, &official_wire, &product_wire, &public_le)?;
+    }
     #[cfg(feature = "native-prove")]
     println!("Created a 192-byte Sapling Spend proof through native C ABI and cross-verified it with 224 public input bytes");
     #[cfg(feature = "published-loader")]

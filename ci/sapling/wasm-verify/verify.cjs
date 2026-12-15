@@ -79,7 +79,14 @@ function checkProof(wasm, handle, circuit, other, proof, inputs) {
         'kind/length mismatch');
 }
 
-function verifyCeremony(wasm) {
+function checkPublishedSetter(wasm, circuit) {
+    assert.equal(typeof wasm.saplingSetPublishedParams, 'function');
+    const truncated = Uint8Array.of(0);
+    throwsMessage(() => wasm.saplingSetPublishedParams(256, truncated), 'bad kind');
+    throwsMessage(() => wasm.saplingSetPublishedParams(circuit.kind, truncated), 'bad params');
+}
+
+function verifyCeremony(wasm, published) {
     const header = readExactly(5);
     assert.ok(header.subarray(0, 4).equals(Buffer.from('SAV1')), 'bad verifier frame version');
     assert.ok(header[4] === SPEND.kind || header[4] === OUTPUT.kind, 'unknown circuit kind');
@@ -94,7 +101,12 @@ function verifyCeremony(wasm) {
     assert.ok(!official.equals(product), 'ceremony requires distinct proof producers');
     assertAbsent(wasm, 0, circuit.kind, official, inputs);
 
-    const handle = wasm[circuit.set](params);
+    if (published) {
+        checkPublishedSetter(wasm, circuit);
+    }
+    const handle = published
+        ? wasm.saplingSetPublishedParams(circuit.kind, params)
+        : wasm[circuit.set](params);
     params = undefined;
     try {
         assert.ok(Number.isInteger(handle) && handle > 0, 'missing parameter handle');
@@ -111,13 +123,17 @@ function verifyCeremony(wasm) {
         wasm.saplingParamsFree(handle);
     }
     assertAbsent(wasm, handle, circuit.kind, official, inputs);
-    console.log(`Verified Sapling ${circuit.name} ceremony proof bytes through WASM`);
+    const description = published ? 'published parameters and both proofs' : 'ceremony proof bytes';
+    console.log(`Verified Sapling ${circuit.name} ${description} through WASM`);
 }
 
-function smoke(wasm) {
+function smoke(wasm, published) {
     wasm.saplingParamsFree(0);
     for (const circuit of [SPEND, OUTPUT]) {
         throwsMessage(() => wasm[circuit.set](new Uint8Array()), 'bad params');
+        if (published) {
+            checkPublishedSetter(wasm, circuit);
+        }
         const inputs = Buffer.alloc(circuit.fields * FIELD_BYTES);
         assertAbsent(wasm, 0, circuit.kind, Buffer.alloc(PROOF_BYTES), inputs);
         for (const length of [PROOF_BYTES - 1, PROOF_BYTES + 1]) {
@@ -125,18 +141,20 @@ function smoke(wasm) {
                 'bad proof length');
         }
     }
-    console.log('Verified Sapling WASM generated exports and empty-fixture guards');
+    const suffix = published ? ' and published-setter guards' : '';
+    console.log(`Verified Sapling WASM generated exports and empty-fixture guards${suffix}`);
 }
 
 try {
     const [modulePath, mode, ...extra] = process.argv.slice(2);
-    assert.ok(modulePath && extra.length === 0 && (mode === undefined || mode === '--smoke'),
-        'supply the generated Node module and optionally --smoke');
+    assert.ok(modulePath && extra.length === 0
+        && [undefined, '--smoke', '--published', '--smoke-published'].includes(mode),
+        'supply the generated Node module and optionally --smoke, --published or --smoke-published');
     const wasm = require(path.resolve(modulePath));
-    if (mode === '--smoke') {
-        smoke(wasm);
+    if (mode === '--smoke' || mode === '--smoke-published') {
+        smoke(wasm, mode === '--smoke-published');
     } else {
-        verifyCeremony(wasm);
+        verifyCeremony(wasm, mode === '--published');
     }
 } catch (error) {
     console.error(String(error));

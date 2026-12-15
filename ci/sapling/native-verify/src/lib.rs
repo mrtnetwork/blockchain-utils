@@ -15,6 +15,8 @@ use bu_zcash::sapling::{
     GROTH_PROOF_SIZE, KIND_OUTPUT, KIND_SPEND, MAX_OUTPUT_VERIFY_INPUTS, MAX_SPEND_VERIFY_INPUTS,
 };
 
+#[cfg(feature = "published-setter")]
+use sapling::bu_sapling_set_published_params;
 use sapling::{
     bu_sapling_has_output_params, bu_sapling_has_spend_params, bu_sapling_params_free,
     bu_sapling_set_output_params, bu_sapling_set_spend_params, bu_sapling_verify, BuSaplingParams,
@@ -36,18 +38,44 @@ const FR_MODULUS_LE: [u8; FIELD_BYTES] = [
 ];
 const CHANGED_FIELD: usize = 4;
 
-type Setter = unsafe extern "C" fn(*const u8, usize, *mut *mut BuSaplingParams) -> i32;
+type LegacySetter = unsafe extern "C" fn(*const u8, usize, *mut *mut BuSaplingParams) -> i32;
 type Presence = unsafe extern "C" fn(*const BuSaplingParams, *mut u32) -> i32;
+
+enum Setter {
+    Legacy(LegacySetter),
+    #[cfg(feature = "published-setter")]
+    Published(u32),
+}
+
+impl Setter {
+    unsafe fn load(&self, bytes: *const u8, len: usize, out: *mut *mut BuSaplingParams) -> i32 {
+        match self {
+            Self::Legacy(set) => unsafe { set(bytes, len, out) },
+            #[cfg(feature = "published-setter")]
+            Self::Published(kind) => unsafe {
+                bu_sapling_set_published_params(*kind, bytes, len, out)
+            },
+        }
+    }
+
+    fn description(&self) -> &'static str {
+        match self {
+            Self::Legacy(_) => "ceremony proof bytes",
+            #[cfg(feature = "published-setter")]
+            Self::Published(_) => "published parameters and both proofs",
+        }
+    }
+}
 
 struct Handle(NonNull<BuSaplingParams>);
 
 impl Handle {
-    fn load(authenticated_parameters: &[u8], set: Setter) -> Result<Self> {
+    fn load(authenticated_parameters: &[u8], set: &Setter) -> Result<Self> {
         let bytes = authenticated_parameters;
         let mut raw = null_mut();
         // The audited setter rejects null before reading any input.
         status(
-            unsafe { set(null(), bytes.len(), &mut raw) },
+            unsafe { set.load(null(), bytes.len(), &mut raw) },
             BU_SAPLING_ERR_NULL,
             "null parameter bytes",
         )?;
@@ -56,13 +84,31 @@ impl Handle {
             "null parameter bytes changed the result handle"
         );
         status(
-            unsafe { set(bytes.as_ptr(), bytes.len(), null_mut()) },
+            unsafe { set.load(bytes.as_ptr(), bytes.len(), null_mut()) },
             BU_SAPLING_ERR_NULL,
             "null result handle",
         )?;
+        #[cfg(feature = "published-setter")]
+        if matches!(set, Setter::Published(_)) {
+            let truncated = [0u8];
+            status(
+                unsafe {
+                    Setter::Published(256).load(truncated.as_ptr(), truncated.len(), &mut raw)
+                },
+                BU_SAPLING_ERR_KIND,
+                "unknown published parameter kind",
+            )?;
+            ensure!(raw.is_null(), "unknown kind changed the result handle");
+            status(
+                unsafe { set.load(truncated.as_ptr(), truncated.len(), &mut raw) },
+                BU_SAPLING_ERR_PARSE,
+                "truncated published parameter bytes",
+            )?;
+            ensure!(raw.is_null(), "truncated bytes changed the result handle");
+        }
         // The oracle authenticated these bytes before entering the companion.
         status(
-            unsafe { set(bytes.as_ptr(), bytes.len(), &mut raw) },
+            unsafe { set.load(bytes.as_ptr(), bytes.len(), &mut raw) },
             BU_SAPLING_OK,
             "load authenticated parameters",
         )?;
@@ -254,7 +300,6 @@ struct Circuit {
     kind: u32,
     other_kind: u32,
     other_width: usize,
-    set: Setter,
 }
 
 const SPEND_CIRCUIT: Circuit = Circuit {
@@ -262,7 +307,6 @@ const SPEND_CIRCUIT: Circuit = Circuit {
     kind: SPEND,
     other_kind: OUTPUT,
     other_width: OUTPUT_BYTES,
-    set: bu_sapling_set_spend_params,
 };
 
 const OUTPUT_CIRCUIT: Circuit = Circuit {
@@ -270,17 +314,17 @@ const OUTPUT_CIRCUIT: Circuit = Circuit {
     kind: OUTPUT,
     other_kind: SPEND,
     other_width: SPEND_BYTES,
-    set: bu_sapling_set_output_params,
 };
 
 fn check<const N: usize>(
     circuit: &Circuit,
+    setter: Setter,
     authenticated_parameters: &[u8],
     official: &[u8; GROTH_PROOF_SIZE],
     product: &[u8; GROTH_PROOF_SIZE],
     public: &[[u8; FIELD_BYTES]; N],
 ) -> Result<()> {
-    let handle = Handle::load(authenticated_parameters, circuit.set)
+    let handle = Handle::load(authenticated_parameters, &setter)
         .with_context(|| format!("Sapling {} native setter", circuit.name))?;
     handle
         .check_presence(
@@ -312,8 +356,9 @@ fn check<const N: usize>(
     }
     drop(handle);
     println!(
-        "Verified Sapling {} ceremony proof bytes through native C ABI",
-        circuit.name
+        "Verified Sapling {} {} through native C ABI",
+        circuit.name,
+        setter.description(),
     );
     Ok(())
 }
@@ -327,6 +372,7 @@ pub fn verify_output(
 ) -> Result<()> {
     check(
         &OUTPUT_CIRCUIT,
+        Setter::Legacy(bu_sapling_set_output_params),
         authenticated_parameters,
         official,
         product,
@@ -343,6 +389,41 @@ pub fn verify_spend(
 ) -> Result<()> {
     check(
         &SPEND_CIRCUIT,
+        Setter::Legacy(bu_sapling_set_spend_params),
+        authenticated_parameters,
+        official,
+        product,
+        public,
+    )
+}
+
+#[cfg(feature = "published-setter")]
+pub fn verify_published_output(
+    authenticated_parameters: &[u8],
+    official: &[u8; GROTH_PROOF_SIZE],
+    product: &[u8; GROTH_PROOF_SIZE],
+    public: &[[u8; FIELD_BYTES]; MAX_OUTPUT_VERIFY_INPUTS],
+) -> Result<()> {
+    check(
+        &OUTPUT_CIRCUIT,
+        Setter::Published(OUTPUT),
+        authenticated_parameters,
+        official,
+        product,
+        public,
+    )
+}
+
+#[cfg(feature = "published-setter")]
+pub fn verify_published_spend(
+    authenticated_parameters: &[u8],
+    official: &[u8; GROTH_PROOF_SIZE],
+    product: &[u8; GROTH_PROOF_SIZE],
+    public: &[[u8; FIELD_BYTES]; MAX_SPEND_VERIFY_INPUTS],
+) -> Result<()> {
+    check(
+        &SPEND_CIRCUIT,
+        Setter::Published(SPEND),
         authenticated_parameters,
         official,
         product,
