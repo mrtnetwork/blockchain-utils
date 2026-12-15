@@ -1,8 +1,8 @@
 //! A minimal register interpreter for function bodies. It executes `async`,
 //! `assert.eq`/`assert.neq`, `is.eq`/`is.neq`, field `add`, `sub`, `mul`, `div`,
-//! `square`, `neg`, `double`, and `inv`, checked `add` and `sub` and wrapped
-//! `add.w` and `sub.w` on `U64`, and `ternary` with field, Boolean, `U64`, or
-//! address alternatives. For `async`, a
+//! `square`, `neg`, `double`, and `inv`. `U64` supports checked `add`, `sub`, and
+//! `mul` and wrapped `add.w` and `sub.w`. `ternary` accepts field, Boolean,
+//! `U64`, or address alternatives. For `async`, a
 //! [`CFuture`] is built from the current program id, the instruction's function
 //! name, and the loaded circuit argument values, then stored into the
 //! destination register (loading consumes no circuit operations,
@@ -206,6 +206,9 @@ fn execute_arithmetic(
     }
     let subtract = matches!(opcode, "sub" | "sub.w");
     match (a.load(b)?, other.load(b)?) {
+        (CValue::U64(a), CValue::U64(other)) if opcode == "mul" => {
+            Ok(CValue::U64(a.mul_checked(b, &other)?))
+        }
         (CValue::U64(a), CValue::U64(other)) if wrapping => {
             Ok(CValue::U64(a.wrapping_add_or_sub(b, &other, subtract)?))
         }
@@ -214,6 +217,9 @@ fn execute_arithmetic(
         } else {
             a.add_checked(b, &other)?
         })),
+        (CValue::Field(a), CValue::Field(other)) if opcode == "mul" => {
+            Ok(CValue::Field(b.mul(&a, &other)?))
+        }
         (CValue::Field(a), CValue::Field(other)) => Ok(CValue::Field(if subtract {
             a.sub(&other)
         } else {
@@ -232,7 +238,7 @@ fn execute_field_operation(
 ) -> Result<CValue, ExecError> {
     let opcode = instr.opcode.as_str();
     let (a, other) = match (opcode, instr.operands.as_slice()) {
-        ("mul" | "div", [a, other]) => (a, Some(other)),
+        ("div", [a, other]) => (a, Some(other)),
         ("square" | "neg" | "double" | "inv", [a]) => (a, None),
         _ => return Err(ExecError::Unsupported),
     };
@@ -251,7 +257,6 @@ fn execute_field_operation(
         return Err(ExecError::Unsupported);
     };
     match (opcode, other.map(|operand| operand.load(b)).transpose()?) {
-        ("mul", Some(CValue::Field(other))) => Ok(CValue::Field(b.mul(&a, &other)?)),
         ("div", Some(CValue::Field(other))) => {
             let inverse = inverse_field(b, &other)?;
             Ok(CValue::Field(b.mul(&a, &inverse)?))
@@ -523,11 +528,11 @@ pub fn execute_function_body(
                 check_destination(instr, next)?;
                 CValue::Bool(order_operands(b, regs, instr, caller, signer)?)
             }
-            "add" | "sub" | "add.w" | "sub.w" => {
+            "add" | "sub" | "add.w" | "sub.w" | "mul" => {
                 check_destination(instr, next)?;
                 execute_arithmetic(b, regs, instr, caller, signer)?
             }
-            "mul" | "div" | "square" | "neg" | "double" | "inv" => {
+            "div" | "square" | "neg" | "double" | "inv" => {
                 check_destination(instr, next)?;
                 execute_field_operation(b, regs, instr, caller, signer)?
             }

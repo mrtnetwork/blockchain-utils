@@ -863,4 +863,20 @@ impl CU64 {
         b.enforce_equal(&carry.to_field(), &b.one())?;
         Ok(Self { bits_le })
     }
+
+    pub(crate) fn mul_checked(&self, b: &mut Builder, other: &Self) -> Result<Self, ExecError> {
+        if self.is_constant() && other.is_constant() {
+            let product = self
+                .value()
+                .checked_mul(other.value())
+                .ok_or(ExecError::Overflow)?;
+            return Ok(Self::new_constant(b, product));
+        }
+
+        // The full product fits in the base field. Overflow leaves this
+        // row unsatisfied because the witness holds only the low 64 bits.
+        let product = Self::new_private(b, self.value().wrapping_mul(other.value()))?;
+        b.enforce(&self.to_field(b), &other.to_field(b), &product.to_field(b))?;
+        Ok(product)
+    }
 }
