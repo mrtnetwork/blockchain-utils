@@ -63,6 +63,8 @@ pub const TRANSITION_DEPTH: u8 = 5;
 pub const STATE_PATH_HRP: &str = "path";
 
 pub const STATE_PATH_VERSION: u8 = 1;
+/// Exact byte width of the version 1 binary state path.
+pub const STATE_PATH_WIRE_BYTES: usize = 2448;
 
 fn fr_eq(a: &Fr, b: &Fr) -> bool {
     a.ct_eq(b) == 1
@@ -402,7 +404,7 @@ impl StatePathValue {
 
 
     pub fn to_bytes_le(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(2448);
+        let mut out = Vec::with_capacity(STATE_PATH_WIRE_BYTES);
         out.push(STATE_PATH_VERSION);
         push_fr(&mut out, &self.global_state_root);
         push_path(&mut out, &self.block_path);

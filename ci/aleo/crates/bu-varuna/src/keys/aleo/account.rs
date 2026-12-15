@@ -359,11 +359,7 @@ impl AleoPrivateKey {
     /// Derive from a 32-byte little-endian seed serialization
     /// (canonical `Fr` element; rejects values `>= R`).
     pub fn from_seed_le(bytes: &[u8; 32]) -> Result<Self> {
-        let mut be = [0u8; 32];
-        for i in 0..32 {
-            be[i] = bytes[31 - i];
-        }
-        let seed = Fr::from_bytes_be(&be).map_err(|_| Error::InvalidPrivateKey)?;
+        let seed = Fr::from_bytes_le(bytes).map_err(|_| Error::InvalidPrivateKey)?;
         Self::from_seed(seed)
     }
 
@@ -374,11 +370,7 @@ impl AleoPrivateKey {
 
     /// Write the seed as 32-byte little-endian.
     pub fn seed_to_bytes_le(&self, out: &mut [u8; 32]) {
-        let mut be = [0u8; 32];
-        self.seed.to_bytes_be(&mut be);
-        for i in 0..32 {
-            out[i] = be[31 - i];
-        }
+        self.seed.to_bytes_le(out);
     }
 
     /// Signature secret scalar (secret).
@@ -410,6 +402,14 @@ impl AleoPrivateKey {
     /// Derive the account address `g_scalar_multiply(view_key)`.
     pub fn address(&self) -> Result<AleoAddress> {
         self.view_key()?.address()
+    }
+}
+
+impl Drop for AleoPrivateKey {
+    fn drop(&mut self) {
+        self.seed.zeroize();
+        self.sk_sig.zeroize();
+        self.r_sig.zeroize();
     }
 }
 

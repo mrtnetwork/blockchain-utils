@@ -1,10 +1,11 @@
 use anyhow::{anyhow, ensure, Context, Result};
+use bu_curves::curve::CurvePoint;
 use bu_exec::package::{
     prepare_upgrade, prove_upgrade, MainnetUpgradeProofKeys, PreparedUpgradePackage,
     UpgradePackageInputs,
 };
 use bu_exec::{credits_record::CreditsRecordVersion, CreditsPlaintextRecord, StatePathValue};
-use bu_varuna::keys::aleo::AleoPrivateKey;
+use bu_varuna::{aleo::api::AleoParams, keys::aleo::AleoPrivateKey};
 use snarkvm_algorithms::snark::varuna::{VarunaHidingMode, VarunaVersion};
 use snarkvm_console_network::ConsensusVersion;
 use snarkvm_console_program::{Argument, Future};
@@ -17,6 +18,8 @@ use super::{
     Field, Fr, FromBytes, Input, InputID, Literal, Network, Plaintext, PrivateKey, Process, Record,
     Scalar, TestRng, ToBytes, Transaction, Transition, Uniform, Value, BALANCE, N, U64, U8,
 };
+
+pub(crate) mod native;
 
 const SEED: u64 = 110;
 const UPGRADE: &str = "upgrade";
@@ -79,7 +82,10 @@ fn public_fields_match(actual: &[Fr], expected: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn fixture(process: &Process<N>) -> Result<(PreparedUpgradePackage, Execution<N>, Transaction<N>)> {
+fn fixture<T>(
+    process: &Process<N>,
+    inspect: impl FnOnce(&UpgradePackageInputs<'_>) -> Result<T>,
+) -> Result<(PreparedUpgradePackage, Execution<N>, Transaction<N>, T)> {
     ensure!(N::INCLUSION_UPGRADE_HEIGHT()?.checked_add(1) == Some(UPGRADE_HEIGHT));
     ensure!(CREATION_HEIGHT.checked_add(1) == Some(UPGRADE_HEIGHT));
     let key = PrivateKey::<N>::try_from(Field::from_u64(1))?;
@@ -172,14 +178,15 @@ fn fixture(process: &Process<N>) -> Result<(PreparedUpgradePackage, Execution<N>
     };
     let state_path = StatePathValue::from_bytes_le(&path.to_bytes_le()?)
         .map_err(|err| anyhow!("decode synthetic state path: {err:?}"))?;
-    let prepared = prepare_upgrade(&UpgradePackageInputs {
+    let inputs = UpgradePackageInputs {
         private_key: &private_key,
         record: &record,
         request_nonce: field(&Field::<N>::rand(&mut TestRng::from_seed(SEED)))?,
         state_path: &state_path,
         expected_global_state_root: trusted_root,
-    })
-    .map_err(|err| anyhow!("prepare native upgrade: {err:?}"))?;
+    };
+    let prepared =
+        prepare_upgrade(&inputs).map_err(|err| anyhow!("prepare native upgrade: {err:?}"))?;
     ensure!(prepared.main_wire() == main_wire);
     ensure!(prepared.execution_wire() == execution_wire);
     ensure!(
@@ -198,13 +205,21 @@ fn fixture(process: &Process<N>) -> Result<(PreparedUpgradePackage, Execution<N>
     ensure!(prepared.transaction_id().ct_eq(&expected_id) == 1);
     public_fields_match(prepared.main_public_inputs(), &MAIN_PUBLIC)?;
     public_fields_match(&prepared.inclusion_public_inputs(), &INCLUSION_PUBLIC)?;
-    Ok((prepared, execution, transaction))
+    Ok((prepared, execution, transaction, inspect(&inputs)?))
+}
+
+struct UpgradeVerifiers {
+    keys: MainnetUpgradeProofKeys,
+    upgrade: VerifyingKey<N>,
+    inclusion: VerifyingKey<N>,
+    upgrade_bytes: Vec<u8>,
+    inclusion_bytes: Vec<u8>,
 }
 
 fn check_keys(
     process: &Process<N>,
     transition: &Transition<N>,
-) -> Result<(MainnetUpgradeProofKeys, VerifyingKey<N>, VerifyingKey<N>)> {
+) -> Result<UpgradeVerifiers> {
     let upgrade_bytes = UpgradeVerifier::load_bytes()?;
     let inclusion_bytes = InclusionVerifier::load_bytes()?;
     let keys = MainnetUpgradeProofKeys::from_verifier_bytes(&upgrade_bytes, &inclusion_bytes)
@@ -244,7 +259,58 @@ fn check_keys(
             .max(info.max_degree::<snarkvm_curves::bls12_377::Fr, VarunaHidingMode>()? + 1);
     }
     ensure!(official_capacity == 524_289);
-    Ok((keys, upgrade, inclusion))
+    Ok(UpgradeVerifiers {
+        keys,
+        upgrade,
+        inclusion,
+        upgrade_bytes,
+        inclusion_bytes,
+    })
+}
+
+fn authenticated_params(
+    prepared: &PreparedUpgradePackage,
+    upgrade: &VerifyingKey<N>,
+    inclusion: &VerifyingKey<N>,
+) -> Result<AleoParams> {
+    let capacity = prepared
+        .required_prover_g1_powers()
+        .map_err(|err| anyhow!("native upgrade SRS capacity: {err:?}"))?;
+    ensure!(capacity == SRS_CAPACITY);
+    let params = crate::support::official_params_for_keys(&[upgrade, inclusion], capacity)?;
+    ensure!(params.powers_g1.len() == SRS_CAPACITY);
+    ensure!(params
+        .shifted_powers_g1
+        .iter()
+        .map(|(bound, _)| *bound)
+        .eq(SHIFT_BOUNDS));
+    Ok(params)
+}
+
+fn encode_packet(inputs: &UpgradePackageInputs<'_>) -> Result<Vec<u8>> {
+    let mut packet = Vec::with_capacity(2_618);
+    packet.push(1);
+    let mut field = [0; 32];
+    inputs.private_key.seed_to_bytes_le(&mut field);
+    packet.extend_from_slice(&field);
+    for value in [inputs.request_nonce, inputs.expected_global_state_root] {
+        value.to_bytes_le(&mut field);
+        packet.extend_from_slice(&field);
+    }
+    packet.push(match inputs.record.version {
+        CreditsRecordVersion::V0 => 0,
+        CreditsRecordVersion::V1 => 1,
+    });
+    for point in [inputs.record.owner, inputs.record.nonce] {
+        point
+            .to_bytes_compressed(&mut field)
+            .map_err(|_| anyhow!("encode upgrade record point"))?;
+        packet.extend_from_slice(&field);
+    }
+    packet.extend_from_slice(&inputs.record.microcredits.to_le_bytes());
+    packet.extend_from_slice(&inputs.state_path.to_bytes_le());
+    ensure!(packet.len() == 2_618);
+    Ok(packet)
 }
 
 fn verify_package(
@@ -300,21 +366,16 @@ fn verify_package(
 
 pub(crate) fn run() -> Result<()> {
     let process = Process::<N>::load().context("load pinned Mainnet process")?;
-    let (prepared, unproved, unproved_transaction) = fixture(&process)?;
+    let (prepared, unproved, unproved_transaction, ()) = fixture(&process, |_| Ok(()))?;
     println!("UPGRADE_ORACLE unproved package matched");
 
-    let (keys, upgrade, inclusion) = check_keys(&process, unproved.peek()?)?;
-    let capacity = prepared
-        .required_prover_g1_powers()
-        .map_err(|err| anyhow!("native upgrade SRS capacity: {err:?}"))?;
-    ensure!(capacity == SRS_CAPACITY);
-    let params = crate::support::official_params_for_keys(&[&upgrade, &inclusion], capacity)?;
-    ensure!(params.powers_g1.len() == SRS_CAPACITY);
-    ensure!(params
-        .shifted_powers_g1
-        .iter()
-        .map(|(bound, _)| *bound)
-        .eq(SHIFT_BOUNDS));
+    let UpgradeVerifiers {
+        keys,
+        upgrade,
+        inclusion,
+        ..
+    } = check_keys(&process, unproved.peek()?)?;
+    let params = authenticated_params(&prepared, &upgrade, &inclusion)?;
     println!("UPGRADE_ORACLE verifier artifacts and SRS authenticated");
 
     let entropy: [u8; 32] = rand::random();

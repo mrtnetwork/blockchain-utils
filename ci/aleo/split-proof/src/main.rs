@@ -1,3 +1,6 @@
+extern crate alloc;
+
+mod connector;
 mod official;
 mod reference;
 #[path = "../../inclusion-proof/src/support.rs"]
@@ -24,7 +27,8 @@ fn main() -> Result<()> {
     match (arguments.next().as_deref(), arguments.next()) {
         (None, None) => {}
         (Some("upgrade"), None) => return reference::upgrade::run(),
-        _ => anyhow::bail!("expected no arguments or upgrade"),
+        (Some("upgrade-native-c"), None) => return reference::upgrade::native::run(),
+        _ => anyhow::bail!("expected no arguments, upgrade or upgrade-native-c"),
     }
 
     let process = Process::<N>::load().context("load pinned Mainnet process")?;

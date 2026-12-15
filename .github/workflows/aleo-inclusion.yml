@@ -239,6 +239,49 @@ jobs:
           fi
           cat "$run_dir/markers"
 
+  upgrade-native-c:
+    if: ${{ contains(github.event.head_commit.message, '[test-upgrade-native-c]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify the sole-upgrade transaction returned by the native C ABI
+        working-directory: ci/aleo/split-proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          run_dir="$(mktemp -d "$RUNNER_TEMP/aleo-upgrade-native-c.XXXXXXXX")"
+          trap 'rm -rf -- "$run_dir"' EXIT
+          cat >"$run_dir/expected" <<'EOF'
+          UPGRADE_NATIVE_C pinned V0 fixture matched
+          UPGRADE_NATIVE_C authenticated SRS loaded
+          UPGRADE_NATIVE_C statuses and owned result matched
+          UPGRADE_NATIVE_C canonical fee-absent upgrade proof verified
+          EOF
+          status=0
+          cargo +stable run --release --locked -- upgrade-native-c >"$run_dir/stdout" 2>"$run_dir/stderr" || status=$?
+          python3 - "$run_dir/stdout" "$run_dir/markers" <<'PYTHON'
+          import sys
+
+          with open(sys.argv[1], "rb") as output, open(sys.argv[2], "wb") as markers:
+              for line in output:
+                  if line.startswith(b"UPGRADE_NATIVE_C"):
+                      markers.write(line)
+          PYTHON
+          if (( status != 0 )); then
+            grep -Fxf "$run_dir/expected" "$run_dir/markers" || true
+            printf 'Aleo upgrade C oracle failed (status %d).\n' "$status" >&2
+            exit "$status"
+          fi
+          if ! cmp -s "$run_dir/expected" "$run_dir/markers"; then
+            printf 'Aleo upgrade C oracle markers differed.\n' >&2
+            exit 1
+          fi
+          cat "$run_dir/markers"
+
   private-fee-proof:
     if: ${{ contains(github.event.head_commit.message, '[test-private-fee-proof]') }}
     runs-on: ubuntu-latest

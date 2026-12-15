@@ -124,6 +124,17 @@ impl Fr {
     pub const fn zero() -> Self {
         Self { n: [0; 4] }
     }
+    /// Best-effort erasure of this value's Montgomery limbs. Copies of this
+    /// value retain their own limbs.
+    #[inline(never)]
+    pub fn zeroize(&mut self) {
+        for limb in &mut self.n {
+            *limb = 0;
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        core::hint::black_box(&mut self.n);
+    }
+
     pub fn one() -> Self {
         Self {
             n: mont_mul_r(&[1, 0, 0, 0], &R2_ORDER),

@@ -21,6 +21,7 @@ name = "aleo-split-package-oracle"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bu-core",
  "bu-curves",
  "bu-exec",
  "bu-varuna",
