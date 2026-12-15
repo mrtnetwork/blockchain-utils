@@ -1,0 +1,89 @@
+name: ZIP 244 transaction digests
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  zip244-oracle:
+    if: ${{ contains(github.event.head_commit.message, '[test-zip244]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Compare NU5 V5 transaction digests with the pinned reference
+        working-directory: ci/sapling/zip244-oracle
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail() { echo "$1" >&2; exit 1; }
+
+          run_dir="$(mktemp -d "$RUNNER_TEMP/zip244-oracle.XXXXXXXX")"
+          trap 'rm -rf -- "$run_dir"' EXIT
+          export CARGO_HOME="$run_dir/cargo"
+          export CARGO_TARGET_DIR="$run_dir/target"
+          export CARGO_INCREMENTAL=0
+          export CARGO_PROFILE_DEV_DEBUG=0
+          target=x86_64-unknown-linux-gnu
+          manifest="$(realpath -- Cargo.toml)"
+
+          if ! sha256sum --check --status <<< '657196cac26289aafd935fa45c88698a3cf7af4c80340e172b30f0c69c629903  Cargo.lock'; then
+            fail 'ZIP244 lock checksum mismatch'
+          fi
+          if ! timeout --kill-after=5s 5m cargo +stable fetch --locked --target "$target" \
+            --manifest-path "$manifest" > "$run_dir/fetch.log" 2>&1; then
+            fail 'ZIP244 pinned dependency fetch failed'
+          fi
+          if ! cargo +stable metadata --offline --locked --format-version 1 --filter-platform "$target" \
+            --manifest-path "$manifest" > "$run_dir/metadata.json" 2> "$run_dir/metadata.log"; then
+            fail 'ZIP244 locked metadata failed'
+          fi
+          if ! reference_manifest="$(jq -er --arg root_manifest "$manifest" '
+            def one: if length == 1 then .[0] else error("expected one match") end;
+            def registry_package($name; $version):
+              [.packages[] | select(.name == $name)] | one
+              | select(.version == $version and .source == "registry+https://github.com/rust-lang/crates.io-index");
+            . as $metadata
+            | ($metadata | registry_package("zcash_primitives"; "0.31.0")) as $reference
+            | ($metadata | registry_package("zcash_protocol"; "0.11.0")) as $protocol
+            | $metadata.resolve.root as $root
+            | ([$metadata.packages[] | select(.id == $root)] | one) as $runner
+            | select($runner.name == "zip244-oracle" and $runner.manifest_path == $root_manifest)
+            | ([$metadata.resolve.nodes[] | select(.id == $root)] | one) as $direct
+            | select(any($direct.deps[]; .pkg == $reference.id))
+            | select(any($direct.deps[]; .pkg == $protocol.id))
+            | ([$metadata.resolve.nodes[] | select(.id == $reference.id)] | one) as $resolved
+            | select(all($resolved.features[]; . != "default" and . != "circuits" and . != "multicore" and . != "transparent-inputs"))
+            | $reference.manifest_path
+          ' "$run_dir/metadata.json" 2> "$run_dir/metadata-filter.log")"; then
+            fail 'ZIP244 pinned reference package mismatch'
+          fi
+          if [[ "$reference_manifest" != "$CARGO_HOME"/registry/src/*/zcash_primitives-0.31.0/Cargo.toml ]]; then
+            fail 'ZIP244 pinned reference source path mismatch'
+          fi
+          fixture="$(dirname -- "$reference_manifest")/src/transaction/tests/data.rs"
+
+          if ! timeout --kill-after=5s 10m cargo +stable build --offline --locked --target "$target" \
+            --manifest-path "$manifest" > "$run_dir/build.log" 2>&1; then
+            fail 'ZIP244 oracle build failed'
+          fi
+          oracle="$CARGO_TARGET_DIR/$target/debug/zip244-oracle"
+          if ! timeout --kill-after=5s 30s "$oracle" "$fixture" \
+            > "$run_dir/stdout" 2> "$run_dir/stderr"; then
+            fail 'ZIP244 fixture comparison failed'
+          fi
+          cat > "$run_dir/expected.stdout" <<'EXPECTED'
+          ZIP244 transparent ok
+          ZIP244 Sapling Output ok
+          ZIP244 Sapling Spend ok
+          ZIP244 oracle ok
+          EXPECTED
+          if [[ -s "$run_dir/stderr" ]] || ! cmp -s -- "$run_dir/expected.stdout" "$run_dir/stdout"; then
+            fail 'ZIP244 result markers mismatch'
+          fi
+          cat -- "$run_dir/stdout"

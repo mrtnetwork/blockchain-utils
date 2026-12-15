@@ -1,0 +1,319 @@
+//! ZIP 244 digests for NU5 V5 wire transactions with transparent and Sapling data.
+
+use bu_core::error::{Error, Result};
+use bu_core::hash::blake2b::Blake2b;
+use bu_curves::curve::{bls::Scalar as BlsScalar, jubjub::JubJubPoint, traits::CurvePoint};
+
+const MAX_TRANSACTION_BYTES: usize = 2_000_000;
+const MAX_COMPACT_SIZE: u64 = 0x0200_0000;
+const MAX_MONEY: u64 = 21_000_000 * 100_000_000;
+const V5_HEADER_BYTES: usize = 20;
+const MIN_INPUT_BYTES: usize = 36 + 1 + 4;
+const MIN_OUTPUT_BYTES: usize = 8 + 1;
+const SAPLING_SPEND_BYTES: usize = 32 + 32 + 32;
+const SAPLING_OUTPUT_BYTES: usize = 32 + 32 + 32 + 580 + 80;
+const SAPLING_ANCHOR_BYTES: usize = 32;
+const SAPLING_PROOF_BYTES: usize = 192;
+const SAPLING_SPEND_AUTH_BYTES: usize = 64;
+const SAPLING_BINDING_BYTES: usize = 64;
+// Signed balance, binding signature and at least the Orchard action count.
+const MIN_SAPLING_TRAILER_BYTES: usize = 8 + SAPLING_BINDING_BYTES + 1;
+
+#[derive(Clone, Copy)]
+#[repr(u32)]
+enum V5Branch {
+    Nu5 = 0xc2d6_d0b4,
+}
+
+impl V5Branch {
+    fn parse(encoded: &[u8]) -> Result<Self> {
+        if encoded == (Self::Nu5 as u32).to_le_bytes() {
+            Ok(Self::Nu5)
+        } else {
+            Err(Error::Unsupported)
+        }
+    }
+
+    fn personalization(self, prefix: &[u8; 12]) -> [u8; 16] {
+        let mut personal = [0; 16];
+        personal[..12].copy_from_slice(prefix);
+        personal[12..].copy_from_slice(&(self as u32).to_le_bytes());
+        personal
+    }
+}
+
+/// The two ZIP 244 digests in native hash byte order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct V5TransactionDigests {
+    pub txid: [u8; 32],
+    pub auth_digest: [u8; 32],
+}
+
+/// Derive the ZIP 244 digests from a complete NU5 V5 transaction with optional
+/// transparent and Sapling bundles.
+///
+/// The wire length is limited to 2,000,000 bytes, CompactSize values must be canonical
+/// and at most 0x0200_0000, and each transparent output amount must be between zero and
+/// 2,100,000,000,000,000 zatoshis. The signed Sapling balance is bounded by the same
+/// maximum magnitude. Scripts, proofs and signatures are hashed as serialized.
+/// Other versions, other consensus branches and Orchard actions return [`Error::Unsupported`].
+pub fn v5_transaction_digests(transaction: &[u8]) -> Result<V5TransactionDigests> {
+    if transaction.len() > MAX_TRANSACTION_BYTES {
+        return Err(Error::InvalidLength);
+    }
+
+    let mut remaining = transaction;
+    let header = take(&mut remaining, V5_HEADER_BYTES)?;
+    if header[..4] != 0x8000_0005u32.to_le_bytes() {
+        return Err(Error::Unsupported);
+    }
+    if header[4..8] != 0x26a7_270au32.to_le_bytes() {
+        return Err(Error::InvalidEncoding);
+    }
+    let branch = V5Branch::parse(&header[8..12])?;
+
+    let inputs = compact_size(&mut remaining)?;
+    if inputs > remaining.len() / MIN_INPUT_BYTES {
+        return Err(Error::InvalidLength);
+    }
+    let mut prevouts = hasher(b"ZTxIdPrevoutHash");
+    let mut sequences = hasher(b"ZTxIdSequencHash");
+    let mut scripts = hasher(b"ZTxAuthTransHash");
+    for _ in 0..inputs {
+        prevouts.update(take(&mut remaining, 36)?);
+        scripts.update(take_script(&mut remaining)?);
+        sequences.update(take(&mut remaining, 4)?);
+    }
+
+    let outputs = compact_size(&mut remaining)?;
+    if outputs > remaining.len() / MIN_OUTPUT_BYTES {
+        return Err(Error::InvalidLength);
+    }
+    let mut output_hash = hasher(b"ZTxIdOutputsHash");
+    for _ in 0..outputs {
+        let amount = take_array(&mut remaining)?;
+        if u64::from_le_bytes(*amount) > MAX_MONEY {
+            return Err(Error::InvalidEncoding);
+        }
+        output_hash.update(amount);
+        output_hash.update(take_script(&mut remaining)?);
+    }
+
+    let (sapling, sapling_auth) = sapling_digests(&mut remaining)?;
+    if compact_size(&mut remaining)? != 0 {
+        return Err(Error::Unsupported);
+    }
+    if !remaining.is_empty() {
+        return Err(Error::InvalidLength);
+    }
+
+    let mut transparent = hasher(b"ZTxIdTranspaHash");
+    if inputs != 0 || outputs != 0 {
+        transparent.update(&finish(prevouts));
+        transparent.update(&finish(sequences));
+        transparent.update(&finish(output_hash));
+    }
+    Ok(V5TransactionDigests {
+        txid: digest(
+            &branch.personalization(b"ZcashTxHash_"),
+            &[
+                &digest(b"ZTxIdHeadersHash", &[header]),
+                &finish(transparent),
+                &sapling,
+                &digest(b"ZTxIdOrchardHash", &[]),
+            ],
+        ),
+        auth_digest: digest(
+            &branch.personalization(b"ZTxAuthHash_"),
+            &[
+                &finish(scripts),
+                &sapling_auth,
+                &digest(b"ZTxAuthOrchaHash", &[]),
+            ],
+        ),
+    })
+}
+
+fn sapling_digests(remaining: &mut &[u8]) -> Result<([u8; 32], [u8; 32])> {
+    let spends = compact_size(remaining)?;
+    if spends != 0 {
+        // Reserve space for the output count, shared anchor and mandatory tail.
+        let spend_bytes = remaining
+            .len()
+            .checked_sub(1 + SAPLING_ANCHOR_BYTES + MIN_SAPLING_TRAILER_BYTES)
+            .ok_or(Error::InvalidLength)?;
+        if spends
+            > spend_bytes / (SAPLING_SPEND_BYTES + SAPLING_PROOF_BYTES + SAPLING_SPEND_AUTH_BYTES)
+        {
+            return Err(Error::InvalidLength);
+        }
+    }
+    let spend_bodies = take(remaining, spends * SAPLING_SPEND_BYTES)?;
+    let outputs = compact_size(remaining)?;
+    if spends == 0 && outputs == 0 {
+        return Ok((
+            digest(b"ZTxIdSaplingHash", &[]),
+            digest(b"ZTxAuthSapliHash", &[]),
+        ));
+    }
+    let spend_proof_bytes = spends * SAPLING_PROOF_BYTES;
+    let spend_auth_bytes = spends * SAPLING_SPEND_AUTH_BYTES;
+    let anchor_bytes = if spends == 0 { 0 } else { SAPLING_ANCHOR_BYTES };
+    let output_bytes = remaining
+        .len()
+        .checked_sub(
+            MIN_SAPLING_TRAILER_BYTES + anchor_bytes + spend_proof_bytes + spend_auth_bytes,
+        )
+        .ok_or(Error::InvalidLength)?;
+    if outputs > output_bytes / (SAPLING_OUTPUT_BYTES + SAPLING_PROOF_BYTES) {
+        return Err(Error::InvalidLength);
+    }
+
+    let output_digest = sapling_output_digest(remaining, outputs)?;
+    let balance = take_array(remaining)?;
+    if i64::from_le_bytes(*balance).unsigned_abs() > MAX_MONEY {
+        return Err(Error::InvalidEncoding);
+    }
+    let spend_digest = if spends == 0 {
+        digest(b"ZTxIdSSpendsHash", &[])
+    } else {
+        let anchor = take_array(remaining)?;
+        BlsScalar::from_bytes_le(anchor).map_err(|_| Error::InvalidEncoding)?;
+        sapling_spend_digest(spend_bodies, anchor)?
+    };
+    let spend_proofs = take(remaining, spend_proof_bytes)?;
+    let spend_auth = take(remaining, spend_auth_bytes)?;
+    let output_proofs = take(remaining, outputs * SAPLING_PROOF_BYTES)?;
+    let binding = take(remaining, SAPLING_BINDING_BYTES)?;
+    Ok((
+        digest(
+            b"ZTxIdSaplingHash",
+            &[&spend_digest, &output_digest, balance],
+        ),
+        digest(
+            b"ZTxAuthSapliHash",
+            &[spend_proofs, spend_auth, output_proofs, binding],
+        ),
+    ))
+}
+
+fn check_value_commitment(cv: &[u8; 32]) -> Result<()> {
+    let value_commitment = JubJubPoint::from_bytes(cv).map_err(|_| Error::InvalidEncoding)?;
+    if value_commitment.double().double().double().ct_is_identity() == 1 {
+        return Err(Error::InvalidEncoding);
+    }
+    Ok(())
+}
+
+fn sapling_spend_digest(spends: &[u8], anchor: &[u8; SAPLING_ANCHOR_BYTES]) -> Result<[u8; 32]> {
+    let mut compact = hasher(b"ZTxIdSSpendCHash");
+    let mut noncompact = hasher(b"ZTxIdSSpendNHash");
+    for mut spend in spends.chunks_exact(SAPLING_SPEND_BYTES) {
+        let cv = take_array(&mut spend)?;
+        check_value_commitment(cv)?;
+        let nullifier = take(&mut spend, 32)?;
+        let rk = take_array::<32>(&mut spend)?;
+        let key = JubJubPoint::from_bytes(rk).map_err(|_| Error::InvalidEncoding)?;
+        // Require canonical encoding, including the sign bit when the first coordinate is zero.
+        let mut canonical = [0; 32];
+        key.to_bytes_compressed(&mut canonical)
+            .map_err(|_| Error::InvalidEncoding)?;
+        if *rk != canonical {
+            return Err(Error::InvalidEncoding);
+        }
+
+        compact.update(nullifier);
+        noncompact.update(cv);
+        noncompact.update(anchor);
+        noncompact.update(rk);
+    }
+    Ok(digest(
+        b"ZTxIdSSpendsHash",
+        &[&finish(compact), &finish(noncompact)],
+    ))
+}
+
+fn sapling_output_digest(remaining: &mut &[u8], outputs: usize) -> Result<[u8; 32]> {
+    if outputs == 0 {
+        return Ok(digest(b"ZTxIdSOutputHash", &[]));
+    }
+    let mut compact = hasher(b"ZTxIdSOutC__Hash");
+    let mut memos = hasher(b"ZTxIdSOutM__Hash");
+    let mut noncompact = hasher(b"ZTxIdSOutN__Hash");
+    for _ in 0..outputs {
+        let cv = take_array(remaining)?;
+        check_value_commitment(cv)?;
+        let cmu = take_array(remaining)?;
+        BlsScalar::from_bytes_le(cmu).map_err(|_| Error::InvalidEncoding)?;
+        let ephemeral_key = take(remaining, 32)?;
+        let enc_ciphertext = take(remaining, 580)?;
+        let out_ciphertext = take(remaining, 80)?;
+
+        compact.update(cmu);
+        compact.update(ephemeral_key);
+        compact.update(&enc_ciphertext[..52]);
+        memos.update(&enc_ciphertext[52..564]);
+        noncompact.update(cv);
+        noncompact.update(&enc_ciphertext[564..]);
+        noncompact.update(out_ciphertext);
+    }
+    Ok(digest(
+        b"ZTxIdSOutputHash",
+        &[&finish(compact), &finish(memos), &finish(noncompact)],
+    ))
+}
+
+fn take<'a>(remaining: &mut &'a [u8], len: usize) -> Result<&'a [u8]> {
+    let (bytes, rest) = remaining
+        .split_at_checked(len)
+        .ok_or(Error::InvalidLength)?;
+    *remaining = rest;
+    Ok(bytes)
+}
+
+fn take_array<'a, const N: usize>(remaining: &mut &'a [u8]) -> Result<&'a [u8; N]> {
+    take(remaining, N)?
+        .try_into()
+        .map_err(|_| Error::InvalidLength)
+}
+
+fn compact_size(remaining: &mut &[u8]) -> Result<usize> {
+    let (value, minimum) = match take_array::<1>(remaining)?[0] {
+        smaller @ 0..=0xfc => (u64::from(smaller), 0),
+        0xfd => (u64::from(u16::from_le_bytes(*take_array(remaining)?)), 0xfd),
+        0xfe => (
+            u64::from(u32::from_le_bytes(*take_array(remaining)?)),
+            0x1_0000,
+        ),
+        0xff => (u64::from_le_bytes(*take_array(remaining)?), 0x1_0000_0000),
+    };
+    if value < minimum || value > MAX_COMPACT_SIZE {
+        return Err(Error::InvalidEncoding);
+    }
+    usize::try_from(value).map_err(|_| Error::InvalidLength)
+}
+
+fn take_script<'a>(remaining: &mut &'a [u8]) -> Result<&'a [u8]> {
+    let encoded = *remaining;
+    let len = compact_size(remaining)?;
+    take(remaining, len)?;
+    Ok(&encoded[..encoded.len() - remaining.len()])
+}
+
+fn hasher(personal: &[u8; 16]) -> Blake2b {
+    Blake2b::new(32, None, None, Some(personal))
+}
+
+fn finish(state: Blake2b) -> [u8; 32] {
+    let mut hash = [0; 32];
+    state.finalize_into(&mut hash);
+    hash
+}
+
+fn digest(personal: &[u8; 16], parts: &[&[u8]]) -> [u8; 32] {
+    let mut state = hasher(personal);
+    for part in parts {
+        state.update(part);
+    }
+    finish(state)
+}
