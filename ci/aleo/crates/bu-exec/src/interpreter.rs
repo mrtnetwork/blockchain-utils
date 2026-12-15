@@ -11,7 +11,8 @@
 //! boolean and enforce it equal to 1. Result-producing comparisons also
 //! accept scalar and group registers. The ordering operators `lt`, `lte`, `gt`,
 //! and `gte` compare `U64` operands. `not`, `and`, `or`, and `xor` support
-//! Booleans and `U64`. `nand` and `nor` take Booleans. A Boolean can be cast to a field.
+//! Booleans and `U64`. `nand` and `nor` take Booleans. Booleans, addresses, and
+//! groups can be cast to fields.
 //! `hash.psd2` and `hash.bhp512` hash field, `U64`, and address plaintext into a field.
 
 use alloc::string::ToString;
@@ -380,7 +381,7 @@ fn execute_bitwise_operation(
     }
 }
 
-fn cast_bool_to_field(
+fn cast_to_field(
     b: &Builder,
     regs: &[Option<CValue>],
     instr: &Instruction,
@@ -394,13 +395,15 @@ fn cast_bool_to_field(
         return Err(ExecError::Unsupported);
     }
     let source = resolve_operand(regs, source, caller, signer)?;
-    if source.plaintext_type() != Some("boolean") {
+    if !matches!(source.plaintext_type(), Some("boolean" | "address" | "group")) {
         return Err(ExecError::Unsupported);
     }
-    let CValue::Bool(value) = source.load(b)? else {
-        return Err(ExecError::Unsupported);
-    };
-    Ok(value.to_field())
+    match source.load(b)? {
+        CValue::Bool(value) => Ok(value.to_field()),
+        CValue::Address(value) => Ok(value.to_field()),
+        CValue::Group(value) => Ok(value.to_x_coordinate()),
+        _ => Err(ExecError::Unsupported),
+    }
 }
 
 fn execute_plaintext_hash(
@@ -586,7 +589,7 @@ pub fn execute_function_body(
             }
             "cast" => {
                 check_destination(instr, next)?;
-                CValue::Field(cast_bool_to_field(b, regs, instr, caller, signer)?)
+                CValue::Field(cast_to_field(b, regs, instr, caller, signer)?)
             }
             "hash.psd2" | "hash.bhp512" => {
                 check_destination(instr, next)?;
