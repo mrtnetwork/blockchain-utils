@@ -1,7 +1,8 @@
 //! A minimal register interpreter for function bodies. It executes `async`,
 //! `assert.eq`/`assert.neq`, `is.eq`/`is.neq`, field `add`, `sub`, `mul`, `div`,
-//! `square`, `neg`, `double`, and `inv`, checked `add` and `sub` on `U64`, and
-//! `ternary` with field, Boolean, `U64`, or address alternatives. For `async`, a
+//! `square`, `neg`, `double`, and `inv`, checked `add` and `sub` and wrapped
+//! `add.w` and `sub.w` on `U64`, and `ternary` with field, Boolean, `U64`, or
+//! address alternatives. For `async`, a
 //! [`CFuture`] is built from the current program id, the instruction's function
 //! name, and the loaded circuit argument values, then stored into the
 //! destination register (loading consumes no circuit operations,
@@ -197,11 +198,17 @@ fn execute_arithmetic(
     let a = resolve_operand(regs, a, caller, signer)?;
     let other = resolve_operand(regs, other, caller, signer)?;
     let ty = a.plaintext_type();
-    if !matches!(ty, Some("u64" | "field")) || ty != other.plaintext_type() {
+    let opcode = instr.opcode.as_str();
+    let wrapping = matches!(opcode, "add.w" | "sub.w");
+    let supported = ty == Some("u64") || (!wrapping && ty == Some("field"));
+    if !supported || ty != other.plaintext_type() {
         return Err(ExecError::Unsupported);
     }
-    let subtract = instr.opcode == "sub";
+    let subtract = matches!(opcode, "sub" | "sub.w");
     match (a.load(b)?, other.load(b)?) {
+        (CValue::U64(a), CValue::U64(other)) if wrapping => {
+            Ok(CValue::U64(a.wrapping_add_or_sub(b, &other, subtract)?))
+        }
         (CValue::U64(a), CValue::U64(other)) => Ok(CValue::U64(if subtract {
             a.sub_checked(b, &other)?
         } else {
@@ -516,7 +523,7 @@ pub fn execute_function_body(
                 check_destination(instr, next)?;
                 CValue::Bool(order_operands(b, regs, instr, caller, signer)?)
             }
-            "add" | "sub" => {
+            "add" | "sub" | "add.w" | "sub.w" => {
                 check_destination(instr, next)?;
                 execute_arithmetic(b, regs, instr, caller, signer)?
             }

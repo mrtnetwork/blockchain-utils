@@ -801,6 +801,33 @@ impl CU64 {
         Ok(carry.not())
     }
 
+    pub(crate) fn wrapping_add_or_sub(
+        &self,
+        b: &mut Builder,
+        other: &Self,
+        subtract: bool,
+    ) -> Result<Self, ExecError> {
+        if self.is_constant() && other.is_constant() {
+            let value = if subtract {
+                self.value().wrapping_sub(other.value())
+            } else {
+                self.value().wrapping_add(other.value())
+            };
+            return Ok(Self::new_constant(b, value));
+        }
+
+        let first = self.to_field(b);
+        let result = if subtract {
+            // Match the bitwise complement's symbolic One coefficients.
+            first.add(&other.bitwise_not().to_field(b)).add(&b.one())
+        } else {
+            first.add(&other.to_field(b))
+        };
+        let mut bits_le = b.field_to_lower_bits_le(&result, 65)?;
+        bits_le.truncate(64);
+        Ok(Self { bits_le })
+    }
+
 
 
 
