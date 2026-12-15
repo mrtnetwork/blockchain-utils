@@ -14,7 +14,8 @@ jobs:
           || contains(github.event.head_commit.message, '[test-orchard-nu63-native-prove]')
           || contains(github.event.head_commit.message, '[test-orchard-nu63-c-result]')
           || contains(github.event.head_commit.message, '[test-orchard-nu63-cross-address]')
-          || contains(github.event.head_commit.message, '[test-orchard-nu63-two-action]') }}
+          || contains(github.event.head_commit.message, '[test-orchard-nu63-two-action]')
+          || contains(github.event.head_commit.message, '[test-orchard-nu63-two-action-transports]') }}
     env:
       ORCHARD_NU63_ACTION_MODE: >-
         ${{ contains(github.event.head_commit.message, '[test-orchard-nu63-c-result]')
@@ -27,6 +28,8 @@ jobs:
                 && 'cross-address-native')
             || (contains(github.event.head_commit.message, '[test-orchard-nu63-two-action]')
                 && 'two-action-native')
+            || (contains(github.event.head_commit.message, '[test-orchard-nu63-two-action-transports]')
+                && 'two-action-transports')
             || 'official' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -45,18 +48,36 @@ jobs:
             native-c-prove) features=(--features native-c-prove) ;;
             cross-address-native) features=(--features cross-address-native) ;;
             two-action-native) features=(--features two-action-native) ;;
+            two-action-transports) features=(--features two-action-transports) ;;
             *) echo 'Invalid Orchard NU6.3 Action mode' >&2; exit 1 ;;
           esac
           run_dir="$(mktemp -d "$RUNNER_TEMP/orchard-nu63-action.XXXXXXXX")"
           trap 'rm -rf -- "$run_dir"' EXIT
           export CARGO_TARGET_DIR="$run_dir/target"
           stdout="$run_dir/stdout"
+          if [[ "$ORCHARD_NU63_ACTION_MODE" == two-action-transports ]]; then
+            if ! bash ../wasm-verify/prepare-node.sh "$run_dir/wasm" --prove-two-action \
+                > "$run_dir/wasm.stdout" 2> "$run_dir/wasm.stderr"; then
+              echo 'Orchard two-Action WASM build or smoke check failed' >&2
+              exit 1
+            fi
+            export ORCHARD_WASM_VERIFY_MODULE="$run_dir/wasm/glue/orchard_wasm_verify.js"
+          fi
           if ! cargo +stable run --locked --release "${features[@]}" > "$stdout" 2> "$run_dir/stderr"; then
             echo 'Orchard NU6.3 Action check failed' >&2
             exit 1
           fi
           expected="$run_dir/expected"
-          if [[ "$ORCHARD_NU63_ACTION_MODE" == two-action-native ]]; then
+          if [[ "$ORCHARD_NU63_ACTION_MODE" == two-action-transports ]]; then
+            cat > "$expected" <<'EXPECTED'
+          Matched two ordered Orchard NU6.3 restricted Action statements at one independently checked anchor
+          Matched 3,432 witness bytes to 640 canonical statement bytes and checked batch framing
+          Verified one 7,264-byte official two-Action Orchard NU6.3 proof with both verifiers
+          Verified a 7,264-byte native C Orchard two-Action proof and copied its result after key release
+          Verified a 7,264-byte generated WASM Orchard two-Action proof and checked absent-key behavior after release
+          Verified all three proofs with official and product verifiers and rejected the changed second commitment and swapped Actions
+          EXPECTED
+          elif [[ "$ORCHARD_NU63_ACTION_MODE" == two-action-native ]]; then
             cat > "$expected" <<'EXPECTED'
           Matched two ordered Orchard NU6.3 restricted Action statements at one independently checked anchor
           Matched 3,432 witness bytes to 640 canonical statement bytes and checked batch framing

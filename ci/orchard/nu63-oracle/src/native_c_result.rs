@@ -51,12 +51,12 @@ fn create(
 fn check_rejected_requests(
     key: &Key,
     proof: &OwnedProof,
-    packet: &[u8; ffi::BU_ORCHARD_INPUT_LEN],
-    instances: &[u8; ffi::BU_ORCHARD_INSTANCE_LEN],
+    packet: &[u8],
+    instances: &[u8],
     seed: &[u8; ffi::BU_ORCHARD_SEED_LEN],
 ) -> Result<()> {
     let flag = u32::from(DISABLE_CROSS_ADDRESS);
-    let mut invalid_packet = *packet;
+    let mut invalid_packet = packet.to_vec();
     invalid_packet[..32].fill(0xff);
     let guards = [
         (
@@ -119,13 +119,16 @@ fn check_rejected_requests(
     Ok(())
 }
 
-fn copy_proof(proof: &OwnedProof) -> Result<Vec<u8>> {
+fn copy_proof(proof: &OwnedProof, expected_len: Option<usize>) -> Result<Vec<u8>> {
     let mut need = 0;
     let status = unsafe { ffi::bu_orchard_proof_result_len(proof.0, &mut need) };
     ensure!(
         status == ffi::BU_ORCHARD_OK && need > 0,
         "invalid C result length"
     );
+    if let Some(expected) = expected_len {
+        ensure!(need == expected, "wrong C two-Action proof length");
+    }
 
     let mut length = 0;
     let status = unsafe { ffi::bu_orchard_proof_result_copy(proof.0, null_mut(), &mut length) };
@@ -172,35 +175,104 @@ fn copy_proof(proof: &OwnedProof) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn prove_once(
-    packet: &[u8; ffi::BU_ORCHARD_INPUT_LEN],
-    instances: &[u8; ffi::BU_ORCHARD_INSTANCE_LEN],
-) -> Result<Vec<u8>> {
+fn load_key() -> Result<Key> {
     let mut key = Key(null_mut());
     let status = unsafe { ffi::bu_orchard_pk_new_for_version(&mut key.0, WIRE_VERSION) };
     ensure!(
         status == ffi::BU_ORCHARD_OK && !key.0.is_null(),
         "unable to build the Orchard C proving key"
     );
+    Ok(key)
+}
 
+fn create_owned(
+    key: &Key,
+    packet: &[u8],
+    instances: &[u8],
+    seed: &[u8; ffi::BU_ORCHARD_SEED_LEN],
+) -> Result<OwnedProof> {
     let mut proof = OwnedProof(null_mut());
-    // A distinct fixed seed is used for the synthetic C proof fixture.
-    let seed = [0x91; ffi::BU_ORCHARD_SEED_LEN];
     let status = create(
-        &key,
+        key,
         packet,
         instances,
         u32::from(DISABLE_CROSS_ADDRESS),
-        Some(&seed),
+        Some(seed),
         &mut proof.0,
     );
     ensure!(
         status == ffi::BU_ORCHARD_OK && !proof.0.is_null(),
         "Orchard C result prove failed"
     );
-    check_rejected_requests(&key, &proof, packet, instances, &seed)?;
+    check_rejected_requests(key, &proof, packet, instances, seed)?;
+    Ok(proof)
+}
+
+#[cfg(feature = "native-c-prove")]
+pub(super) fn prove_once(
+    packet: &[u8; ffi::BU_ORCHARD_INPUT_LEN],
+    instances: &[u8; ffi::BU_ORCHARD_INSTANCE_LEN],
+) -> Result<Vec<u8>> {
+    let key = load_key()?;
+    let seed = [0x91; ffi::BU_ORCHARD_SEED_LEN];
+    let proof = create_owned(&key, packet, instances, &seed)?;
     drop(key);
-    let bytes = copy_proof(&proof)?;
+    let bytes = copy_proof(&proof, None)?;
+    drop(proof);
+    Ok(bytes)
+}
+
+#[cfg(feature = "two-action-transports")]
+pub(crate) fn prove_batch(
+    packet: &[u8],
+    statements: [&[u8]; 3],
+    official_proof: &[u8],
+    expected_len: usize,
+) -> Result<Vec<u8>> {
+    let [original, changed, swapped] = statements;
+    let key = load_key()?;
+    let seed = [0xa1; ffi::BU_ORCHARD_SEED_LEN];
+    let proof = create_owned(&key, packet, original, &seed)?;
+    let mut slot = proof.0;
+    let status = create(
+        &key,
+        packet,
+        &original[..ffi::BU_ORCHARD_INSTANCE_LEN],
+        u32::from(DISABLE_CROSS_ADDRESS),
+        Some(&seed),
+        &mut slot,
+    );
+    ensure!(
+        status == ffi::BU_ORCHARD_ERR_LENGTH && slot == proof.0,
+        "C result accepted two witnesses with only one statement"
+    );
+    let bytes = copy_proof(&proof, Some(expected_len))?;
+    for proof_bytes in [official_proof, bytes.as_slice()] {
+        for (statement, expected) in [
+            (original, ffi::BU_ORCHARD_OK),
+            (changed, ffi::BU_ORCHARD_ERR_VERIFY),
+            (swapped, ffi::BU_ORCHARD_ERR_VERIFY),
+            (&original[..original.len() - 1], ffi::BU_ORCHARD_ERR_LENGTH),
+        ] {
+            let status = unsafe {
+                ffi::bu_orchard_verify_proof(
+                    key.0,
+                    proof_bytes.as_ptr(),
+                    proof_bytes.len(),
+                    statement.as_ptr(),
+                    statement.len(),
+                    WIRE_VERSION,
+                    u32::from(DISABLE_CROSS_ADDRESS),
+                )
+            };
+            ensure!(status == expected, "wrong C two-Action verification status");
+        }
+    }
+    drop(key);
+    ensure!(
+        bytes == copy_proof(&proof, Some(expected_len))?,
+        "C result changed after key release"
+    );
     drop(proof);
     Ok(bytes)
 }

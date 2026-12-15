@@ -390,9 +390,11 @@ impl Fe {
         Self::mont_mul_raw(&l, &r2_p())
     }
 
+    /// Selects `a` when the low bit of `choice` is one and `b` otherwise.
     pub fn ct_select(choice: u8, a: &Self, b: &Self) -> Self {
-        let c = core::hint::black_box(choice) & 1;
-        let mask = (c as u64).wrapping_neg();
+        // Keep the completed mask opaque to avoid folding the limb selection
+        // into a choice between operand addresses.
+        let mask = core::hint::black_box(u64::from(choice & 1).wrapping_neg());
         let mut n = [0u64; 4];
         for ((ni, ai), bi) in n.iter_mut().zip(a.n.iter()).zip(b.n.iter()) {
             *ni = (*ai & mask) | (*bi & !mask);
@@ -944,34 +946,28 @@ impl Scalar {
         }
         gt | eq
     }
-    fn sub_n(&self) -> Self {
+    fn sub_n_with_borrow(&self) -> (Self, bool) {
         let ord = n_limbs();
-        let mut borrow = 0u64;
+        let mut borrow = false;
         let mut n = [0u64; 4];
         for i in 0..4 {
             let (d1, b1) = self.n[i].overflowing_sub(ord[i]);
-            let (d2, b2) = d1.overflowing_sub(borrow);
+            let (d2, b2) = d1.overflowing_sub(u64::from(borrow));
             n[i] = d2;
-            borrow = u64::from(b1 | b2);
+            borrow = b1 | b2;
         }
-        Self { n }
+        (Self { n }, borrow)
     }
     fn reduce(&self) -> Self {
-        let need = self.ge_n();
-        let subbed = self.sub_n();
-        let mask = ((need & 1) as u64).wrapping_neg();
-        let mut n = [0u64; 4];
-        for ((ni, si), slf) in n.iter_mut().zip(subbed.n.iter()).zip(self.n.iter()) {
-            *ni = (*si & mask) | (*slf & !mask);
-        }
-        Self { n }
+        let (subbed, borrow) = self.sub_n_with_borrow();
+        Self::ct_select(u8::from(!borrow), &subbed, self)
     }
-    /// Branchless select for secret paths: `choice==1` → `a`, else `b`.
-    /// Masked, no branch; `choice` is reduced to one bit with black_box.
+    /// Selects `a` when the low bit of `choice` is one and `b` otherwise.
     #[inline]
-    fn ct_select_ct(choice: u8, a: &Self, b: &Self) -> Self {
-        let c = core::hint::black_box(choice) & 1;
-        let mask = (c as u64).wrapping_neg();
+    pub fn ct_select(choice: u8, a: &Self, b: &Self) -> Self {
+        // Keep the completed mask opaque to avoid folding the limb selection
+        // into a choice between operand addresses.
+        let mask = core::hint::black_box(u64::from(choice & 1).wrapping_neg());
         let mut n = [0u64; 4];
         for ((ni, ai), bi) in n.iter_mut().zip(a.n.iter()).zip(b.n.iter()) {
             *ni = (*ai & mask) | (*bi & !mask);
@@ -1014,14 +1010,11 @@ impl Scalar {
             *ni = t as u64;
             carry = (t >> 64) as u64;
         }
-        let mut r = Self { n };
-        let need = (carry != 0) as u8 | r.ge_n();
-        let subbed = r.sub_n();
-        let mask = ((need & 1) as u64).wrapping_neg();
-        for i in 0..4 {
-            r.n[i] = (subbed.n[i] & mask) | (r.n[i] & !mask);
-        }
-        r.reduce()
+        let sum = Self { n };
+        let (subbed, borrow) = sum.sub_n_with_borrow();
+        let need = u8::from((carry != 0) | !borrow);
+        // Preserve the second reduction for raw limbs.
+        Self::ct_select(need, &subbed, &sum).reduce()
     }
     pub fn neg(&self) -> Self {
         let ord = n_limbs();
@@ -1097,7 +1090,7 @@ impl Scalar {
                 acc = acc.add(&acc); // *2
                 let b = ((limbs[limb_idx] >> bit) & 1) as u8;
                 let added = acc.add(&one);
-                acc = Self::ct_select_ct(b, &added, &acc);
+                acc = Self::ct_select(b, &added, &acc);
             }
         }
         acc

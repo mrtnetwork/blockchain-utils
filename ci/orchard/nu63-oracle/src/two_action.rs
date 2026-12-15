@@ -2,7 +2,7 @@ use super::{coordinates, native_prove, note, REFERENCE_VERSION, WIRE_VERSION};
 
 use anyhow::{anyhow, ensure, Context, Result};
 use bu_halo2::orchard_halo2::{
-    bridge::{self, SEED_LEN},
+    bridge,
     error::OrchardError,
     field::PallasFp,
     orchard::{circuit::OrchardProtocolVersion, verifier::OrchardBatchVerifyProofInputs},
@@ -293,41 +293,45 @@ pub(super) fn run() -> Result<()> {
     };
     let circuits = [circuit(0)?, circuit(1)?];
 
-    let native_prover = bridge::build_prover(version)
-        .map_err(|error| anyhow!("product batch key build: {error:?}"))?;
-    let seed = [0x7b; SEED_LEN];
-    ensure!(
-        matches!(
-            bridge::create_proof(
-                &native_prover,
-                &packet[..3_431],
-                &seed,
-                version,
-                columns.clone()
+    #[cfg(not(feature = "two-action-transports"))]
+    let (product_proofs, native_verifier) = {
+        let native_prover = bridge::build_prover(version)
+            .map_err(|error| anyhow!("product batch key build: {error:?}"))?;
+        let seed = [0x7b; bridge::SEED_LEN];
+        ensure!(
+            matches!(
+                bridge::create_proof(
+                    &native_prover,
+                    &packet[..3_431],
+                    &seed,
+                    version,
+                    columns.clone()
+                ),
+                Err(OrchardError::InvalidLength)
             ),
-            Err(OrchardError::InvalidLength)
-        ),
-        "batch prover accepted a partial second witness"
-    );
-    ensure!(
-        matches!(
-            bridge::create_proof(
-                &native_prover,
-                packet,
-                &seed,
-                version,
-                vec![columns[0].clone()]
+            "batch prover accepted a partial second witness"
+        );
+        ensure!(
+            matches!(
+                bridge::create_proof(
+                    &native_prover,
+                    packet,
+                    &seed,
+                    version,
+                    vec![columns[0].clone()]
+                ),
+                Err(OrchardError::InvalidLength)
             ),
-            Err(OrchardError::InvalidLength)
-        ),
-        "batch prover accepted two witnesses with only one statement"
-    );
-    let native_proof = Proof::new(
-        bridge::create_proof(&native_prover, packet, &seed, version, columns.clone())
-            .map_err(|error| anyhow!("product batch proof: {error:?}"))?,
-    );
-    let native_verifier = native_prover.to_verifier();
-    drop(native_prover);
+            "batch prover accepted two witnesses with only one statement"
+        );
+        let native_proof = Proof::new(
+            bridge::create_proof(&native_prover, packet, &seed, version, columns.clone())
+                .map_err(|error| anyhow!("product batch proof: {error:?}"))?,
+        );
+        let native_verifier = native_prover.to_verifier();
+        drop(native_prover);
+        (vec![native_proof], native_verifier)
+    };
 
     let reference_key = ProvingKey::build(REFERENCE_VERSION);
     let reference_proof = Proof::create(
@@ -340,13 +344,56 @@ pub(super) fn run() -> Result<()> {
     let reference_verifier = reference_key.verifying_key();
     drop(reference_key);
 
+    #[cfg(feature = "two-action-transports")]
+    let (product_proofs, native_verifier) = {
+        use super::two_action_wasm;
+        use bu_halo2::orchard_halo2::{
+            bridge::CIRCUIT_K, crypto_context::DefaultCryptoContext,
+            orchard::verifier::DefaultOrchardVerifier,
+        };
+        ensure!(
+            reference_proof.as_ref().len() == EXPECTED_PROOF_BYTES,
+            "wrong official proof width for the two-action fixture"
+        );
+        let changed = [limbs_0, changed_limbs_1];
+        let swapped = [limbs_1, limbs_0];
+        let c = native_prove::native_c_result::prove_batch(
+            packet,
+            [
+                statement_wire,
+                changed.as_flattened().as_flattened(),
+                swapped.as_flattened().as_flattened(),
+            ],
+            reference_proof.as_ref(),
+            EXPECTED_PROOF_BYTES,
+        )?;
+        let wasm = two_action_wasm::prove(
+            packet,
+            statement_wire,
+            &changed_limbs_1[6],
+            reference_proof.as_ref(),
+            EXPECTED_PROOF_BYTES,
+        )?;
+        ensure!(
+            c != wasm
+                && c.as_slice() != reference_proof.as_ref()
+                && wasm.as_slice() != reference_proof.as_ref(),
+            "fixture proof producers returned duplicate wires"
+        );
+        let verifier = DefaultOrchardVerifier::build(&DefaultCryptoContext, version, CIRCUIT_K)
+            .map_err(|error| anyhow!("product batch verifier build: {error:?}"))?;
+        (vec![Proof::new(c), Proof::new(wasm)], verifier)
+    };
+
     ensure!(
-        Proof::expected_proof_size(ACTIONS) == EXPECTED_PROOF_BYTES
-            && reference_proof.as_ref().len() == EXPECTED_PROOF_BYTES
-            && native_proof.as_ref().len() == EXPECTED_PROOF_BYTES,
-        "wrong proof width for the two-action fixture"
+        Proof::expected_proof_size(ACTIONS) == EXPECTED_PROOF_BYTES,
+        "wrong official expected proof width for the two-action fixture"
     );
-    for proof in [&reference_proof, &native_proof] {
+    for proof in std::iter::once(&reference_proof).chain(&product_proofs) {
+        ensure!(
+            proof.as_ref().len() == EXPECTED_PROOF_BYTES,
+            "wrong returned proof width for the two-action fixture"
+        );
         let verify_product = |columns: &[Vec<PallasFp>]| {
             native_verifier
                 .verify_orchard_proof(&OrchardBatchVerifyProofInputs {
@@ -385,7 +432,18 @@ pub(super) fn run() -> Result<()> {
         "Matched 3,432 witness bytes to 640 canonical statement bytes and checked batch framing"
     );
     println!("Verified one 7,264-byte official two-Action Orchard NU6.3 proof with both verifiers");
-    println!("Verified one 7,264-byte product two-Action Orchard NU6.3 proof with both verifiers");
-    println!("Rejected both Orchard NU6.3 proofs after changing the second canonical output commitment or swapping Actions");
+    #[cfg(not(feature = "two-action-transports"))]
+    {
+        println!(
+            "Verified one 7,264-byte product two-Action Orchard NU6.3 proof with both verifiers"
+        );
+        println!("Rejected both Orchard NU6.3 proofs after changing the second canonical output commitment or swapping Actions");
+    }
+    #[cfg(feature = "two-action-transports")]
+    {
+        println!("Verified a 7,264-byte native C Orchard two-Action proof and copied its result after key release");
+        println!("Verified a 7,264-byte generated WASM Orchard two-Action proof and checked absent-key behavior after release");
+        println!("Verified all three proofs with official and product verifiers and rejected the changed second commitment and swapped Actions");
+    }
     Ok(())
 }

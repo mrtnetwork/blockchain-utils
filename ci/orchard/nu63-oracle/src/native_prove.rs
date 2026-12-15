@@ -1,6 +1,6 @@
-#[cfg(feature = "native-c-prove")]
+#[cfg(any(feature = "native-c-prove", feature = "two-action-transports"))]
 #[path = "native_c_result.rs"]
-mod native_c_result;
+pub(super) mod native_c_result;
 
 use std::{
     io::{Cursor, Write},

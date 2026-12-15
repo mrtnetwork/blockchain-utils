@@ -1,10 +1,12 @@
 #[cfg(feature = "native-prove")]
 mod native_prove;
 #[cfg(all(
-    feature = "two-action-native",
+    any(feature = "two-action-native", feature = "two-action-transports"),
     not(any(feature = "native-c-prove", feature = "cross-address-native"))
 ))]
 mod two_action;
+#[cfg(feature = "two-action-transports")]
+mod two_action_wasm;
 
 use std::slice;
 
@@ -137,10 +139,10 @@ fn product_instances(
 
 fn main() -> Result<()> {
     #[cfg(all(
-        feature = "two-action-native",
+        any(feature = "two-action-native", feature = "two-action-transports"),
         not(any(feature = "native-c-prove", feature = "cross-address-native"))
     ))]
-    if cfg!(feature = "two-action-native") {
+    if cfg!(any(feature = "two-action-native", feature = "two-action-transports")) {
         return two_action::run();
     }
 

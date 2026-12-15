@@ -30,3 +30,4 @@ native-prove = [
 native-c-prove = ["native-prove"]
 cross-address-native = ["native-prove"]
 two-action-native = ["native-prove"]
+two-action-transports = ["native-prove"]

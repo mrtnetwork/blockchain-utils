@@ -9,14 +9,24 @@ build_dir="$1"
 features=wasm,orchard-halo2
 smoke=--smoke
 marker='Verified generated Orchard WASM verification exports and guards'
-if [[ $# == 2 ]]; then
-  if [[ "$2" != --historical ]]; then
-    echo 'Invalid Orchard WASM verifier mode' >&2
-    exit 1
-  fi
-  features+=,historical-create-check
-  smoke=--smoke-historical
-  marker='Verified generated historical Orchard WASM exports and guards'
+smoke_script=verify-fixed.cjs
+if (( $# == 2 )); then
+  case "$2" in
+    --historical)
+      features+=,historical-create-check
+      smoke=--smoke-historical
+      marker='Verified generated historical Orchard WASM exports and guards'
+      ;;
+    --prove-two-action)
+      features+=,historical-create-check
+      smoke_script=prove-two-action.cjs
+      marker='Verified generated Orchard two-Action proving and verification exports'
+      ;;
+    *)
+      echo 'Invalid Orchard WASM verifier mode' >&2
+      exit 1
+      ;;
+  esac
 fi
 source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -59,7 +69,7 @@ timeout --kill-after=15s 10m cargo +stable build --locked --release \
 timeout --kill-after=5s 30s "$wasm_bindgen" --target nodejs --out-dir "$build_dir/glue" \
   "$build_dir/target/wasm32-unknown-unknown/release/orchard_wasm_verify.wasm"
 
-timeout --kill-after=5s 30s node "$source_dir/verify-fixed.cjs" \
+timeout --kill-after=5s 30s node "$source_dir/$smoke_script" \
   "$build_dir/glue/orchard_wasm_verify.js" "$smoke" > "$build_dir/smoke.stdout"
 if ! printf '%s\n' "$marker" \
   | cmp -s "$build_dir/smoke.stdout" -; then

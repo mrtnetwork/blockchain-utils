@@ -310,9 +310,11 @@ impl Fe {
         s
     }
 
+    /// Selects `a` when the low bit of `choice` is one and `b` otherwise.
     pub fn ct_select(choice: u8, a: &Self, b: &Self) -> Self {
-        let c = core::hint::black_box(choice) & 1;
-        let mask = (c as u64).wrapping_neg();
+        // Keep the completed mask opaque to avoid folding the limb selection
+        // into a choice between operand addresses.
+        let mask = core::hint::black_box(u64::from(choice & 1).wrapping_neg());
         let mut n = [0u64; 4];
         for ((ni, ai), bi) in n.iter_mut().zip(a.n.iter()).zip(b.n.iter()) {
             *ni = (*ai & mask) | (*bi & !mask);

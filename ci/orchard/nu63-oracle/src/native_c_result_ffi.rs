@@ -245,3 +245,66 @@ pub unsafe extern "C" fn bu_orchard_proof_result_free(result: *mut BuOrchardProo
         drop(Box::from_raw(result));
     }
 }
+
+#[cfg(feature = "two-action-transports")]
+pub const BU_ORCHARD_ERR_VERIFY: i32 = OrchardError::VerifyFailed as i32;
+
+#[cfg(feature = "two-action-transports")]
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn bu_orchard_verify_proof(
+    pk: *const BuOrchardPk,
+    proof: *const u8,
+    proof_len: usize,
+    instances: *const u8,
+    instances_len: usize,
+    version: u32,
+    disable_cross_address: u32,
+) -> i32 {
+    if pk.is_null() || proof.is_null() {
+        return BU_ORCHARD_ERR_NULL;
+    }
+    if proof_len == 0 {
+        return BU_ORCHARD_ERR_LENGTH;
+    }
+    let v = match bridge::parse_version(version) {
+        Ok(v) => v,
+        Err(e) => return err(e),
+    };
+    if v != (*pk).version {
+        return BU_ORCHARD_ERR_PARSE;
+    }
+    let flag = match parse_flag(disable_cross_address) {
+        Some(b) => b,
+        None => return BU_ORCHARD_ERR_PARSE,
+    };
+    // Strict: the flag applies only to NU6.3.
+    if flag && version != 2 {
+        return BU_ORCHARD_ERR_PARSE;
+    }
+    let proof_sl = core::slice::from_raw_parts(proof, proof_len);
+    if !instances_len.is_multiple_of(BU_ORCHARD_INSTANCE_LEN) {
+        return BU_ORCHARD_ERR_LENGTH;
+    }
+    let n = instances_len / BU_ORCHARD_INSTANCE_LEN;
+    if n > 0 && instances.is_null() {
+        return BU_ORCHARD_ERR_NULL;
+    }
+    let inst_bytes = if n == 0 {
+        &[][..]
+    } else {
+        core::slice::from_raw_parts(instances, instances_len)
+    };
+    let parsed_inst = match bridge::parse_instances(inst_bytes, v, flag) {
+        Ok(x) => x,
+        Err(e) => return err(e),
+    };
+    // Bridge verify is per-action; run each action's column set.
+    // All actions share one proof blob (batch); instances align by action.
+    let _ = n;
+    match bridge::verify_proof(&(*pk).prover, proof_sl, &parsed_inst) {
+        Ok(true) => BU_ORCHARD_OK,
+        Ok(false) => BU_ORCHARD_ERR_VERIFY,
+        Err(e) => err(e),
+    }
+}
