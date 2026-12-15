@@ -540,16 +540,17 @@ fn parse_instruction(tokens: &[String]) -> Result<Instruction, ExecError> {
         }
     }
     // The generic AST stores only the last destination and type. Check the
-    // original clause order for an unqualified field cast before accepting it.
-    if opcode == "cast"
+    // source clauses of the supported cast and hash forms with a field target.
+    if matches!(opcode.as_str(), "cast" | "hash.psd2")
         && matches!(&instr.cast_type, Some(ty) if ty.path == "field" && ty.mode.is_none())
     {
-        let [_, operands @ .., into, _, cast_as, _] = tokens else {
+        let [_, operands @ .., into, _, as_keyword, _] = tokens else {
             return Err(ExecError::Parse);
         };
         if operands.is_empty()
+            || (opcode == "hash.psd2" && operands.len() != 1)
             || into != "into"
-            || cast_as != "as"
+            || as_keyword != "as"
             || instr.dest.is_none()
             || operands
                 .iter()

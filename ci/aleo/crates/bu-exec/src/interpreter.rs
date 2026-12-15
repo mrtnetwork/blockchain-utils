@@ -12,13 +12,16 @@
 //! accept scalar and group registers. The ordering operators `lt`, `lte`, `gt`,
 //! and `gte` compare `U64` operands. `not`, `and`, `or`, and `xor` support
 //! Booleans and `U64`. `nand` and `nor` take Booleans. A Boolean can be cast to a field.
+//! `hash.psd2` hashes a field, `U64`, or address plaintext into a field.
 
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use crate::bhp_circuit::inverse_field;
 use crate::builder::{Builder, CBool, CField, ExecError};
+use crate::poseidon::hash_psd2;
 use crate::program::{Function, Instruction, Literal, Operand};
+use crate::request::InjectedInput;
 use crate::response::CFuture;
 use crate::values::{CAddress, CGroup, CScalar, CU64};
 
@@ -400,6 +403,33 @@ fn cast_bool_to_field(
     Ok(value.to_field())
 }
 
+fn execute_hash_psd2(
+    b: &mut Builder,
+    regs: &[Option<CValue>],
+    instr: &Instruction,
+    caller: &CAddress,
+    signer: &CAddress,
+) -> Result<CField, ExecError> {
+    let ([source], Some(target)) = (instr.operands.as_slice(), &instr.cast_type) else {
+        return Err(ExecError::Unsupported);
+    };
+    if target.path != "field" || target.mode.is_some() {
+        return Err(ExecError::Unsupported);
+    }
+    let source = resolve_operand(regs, source, caller, signer)?;
+    if !matches!(source.plaintext_type(), Some("field" | "u64" | "address")) {
+        return Err(ExecError::Unsupported);
+    }
+    let input = match source.load(b)? {
+        CValue::Field(value) => InjectedInput::Field(value),
+        CValue::U64(value) => InjectedInput::U64(value),
+        CValue::Address(value) => InjectedInput::Address(value),
+        _ => return Err(ExecError::Unsupported),
+    };
+    let fields = input.to_fields(b)?;
+    hash_psd2(b, &fields)
+}
+
 fn next_register(regs: &[Option<CValue>]) -> Result<usize, ExecError> {
     let next = regs.iter().position(Option::is_none).unwrap_or(regs.len());
     if regs[next..].iter().any(Option::is_some) {
@@ -410,7 +440,7 @@ fn next_register(regs: &[Option<CValue>]) -> Result<usize, ExecError> {
 
 fn check_modifiers(instr: &Instruction) -> Result<(), ExecError> {
     if instr.into_mapping.is_some()
-        || instr.cast_type.is_some() != (instr.opcode == "cast")
+        || instr.cast_type.is_some() != matches!(instr.opcode.as_str(), "cast" | "hash.psd2")
         || instr.branch_target.is_some()
         || instr.async_function.is_some() != (instr.opcode == "async")
     {
@@ -547,6 +577,10 @@ pub fn execute_function_body(
             "cast" => {
                 check_destination(instr, next)?;
                 CValue::Field(cast_bool_to_field(b, regs, instr, caller, signer)?)
+            }
+            "hash.psd2" => {
+                check_destination(instr, next)?;
+                CValue::Field(execute_hash_psd2(b, regs, instr, caller, signer)?)
             }
             _ => return Err(ExecError::Unsupported),
         };
