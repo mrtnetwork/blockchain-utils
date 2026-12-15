@@ -11,11 +11,15 @@ jobs:
   orchard-verify:
     if: >-
       ${{ contains(github.event.head_commit.message, '[test-orchard-verify]')
-          || contains(github.event.head_commit.message, '[test-orchard-native-verify-fixed]') }}
+          || contains(github.event.head_commit.message, '[test-orchard-native-verify-fixed]')
+          || contains(github.event.head_commit.message, '[test-orchard-wasm-verify-fixed]') }}
     env:
       ORCHARD_VERIFY_MODE: >-
-        ${{ contains(github.event.head_commit.message, '[test-orchard-native-verify-fixed]')
-            && 'native-fixed' || 'official' }}
+        ${{ contains(github.event.head_commit.message, '[test-orchard-wasm-verify-fixed]')
+            && (contains(github.event.head_commit.message, '[test-orchard-native-verify-fixed]')
+                && 'native-and-wasm-fixed' || 'wasm-fixed')
+            || (contains(github.event.head_commit.message, '[test-orchard-native-verify-fixed]')
+                && 'native-fixed' || 'official') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -30,6 +34,8 @@ jobs:
           case "$ORCHARD_VERIFY_MODE" in
             official) features=() ;;
             native-fixed) features=(--features native-fixed-verify) ;;
+            wasm-fixed) features=(--features wasm-fixed-verify) ;;
+            native-and-wasm-fixed) features=(--features native-fixed-verify,wasm-fixed-verify) ;;
             *) echo 'Invalid Orchard verification mode' >&2; exit 1 ;;
           esac
           reference_manifest="$(
@@ -48,8 +54,16 @@ jobs:
           print(orchard["manifest_path"])
           '
           )"
-          output="$(cargo +stable run --locked --release "${features[@]}" -- "$reference_manifest")"
-          printf '%s\n' "$output"
+          if [[ "$ORCHARD_VERIFY_MODE" == wasm-fixed || "$ORCHARD_VERIFY_MODE" == native-and-wasm-fixed ]]; then
+            run_dir="$(mktemp -d "$RUNNER_TEMP/orchard-fixed-wasm.XXXXXXXX")"
+            trap 'rm -rf -- "$run_dir"' EXIT
+            bash ../wasm-verify/prepare-node.sh "$run_dir/wasm"
+            export ORCHARD_WASM_VERIFY_MODULE="$run_dir/wasm/glue/orchard_wasm_verify.js"
+            cargo +stable run --locked --release "${features[@]}" -- "$reference_manifest" > "$run_dir/stdout"
+          else
+            output="$(cargo +stable run --locked --release "${features[@]}" -- "$reference_manifest")"
+            printf '%s\n' "$output"
+          fi
           expected="$(printf '%s\n' \
             'Verified Orchard fixture fixed' \
             'Verified Orchard fixture nu6_3_cross_address_enabled' \
@@ -57,11 +71,18 @@ jobs:
             'Verified Orchard fixture historical_pre_nu6_2' \
             'Verified 4 pinned Orchard proofs with official and product verifiers')"
           failure='Expected exactly four distinct Orchard fixture acceptances and the final marker'
-          if [[ "$ORCHARD_VERIFY_MODE" == native-fixed ]]; then
+          if [[ "$ORCHARD_VERIFY_MODE" == native-fixed || "$ORCHARD_VERIFY_MODE" == native-and-wasm-fixed ]]; then
             expected+=$'\n''Verified pinned fixed Orchard proof and input guards through native C ABI'
             failure='Expected all four Orchard fixture acceptances, summary and exact fixed native ABI marker'
           fi
-          if [[ "$output" != "$expected" ]]; then
+          if [[ "$ORCHARD_VERIFY_MODE" == wasm-fixed || "$ORCHARD_VERIFY_MODE" == native-and-wasm-fixed ]]; then
+            expected+=$'\n''Verified pinned fixed Orchard proof and input guards through WASM'
+            if ! printf '%s\n' "$expected" | cmp -s "$run_dir/stdout" -; then
+              echo 'Unexpected fixed Orchard WASM verification markers' >&2
+              exit 1
+            fi
+            cat "$run_dir/stdout"
+          elif [[ "$output" != "$expected" ]]; then
             echo "$failure" >&2
             exit 1
           fi

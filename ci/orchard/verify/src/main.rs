@@ -25,6 +25,8 @@ use sha2::{Digest, Sha256};
 mod native_fixed;
 #[cfg(feature = "native-fixed-verify")]
 mod native_fixed_ffi;
+#[cfg(feature = "wasm-fixed-verify")]
+mod wasm_fixed;
 
 struct Case {
     name: &'static str,
@@ -65,7 +67,7 @@ struct Fixture {
     reference_instance: Instance,
     product_columns: Vec<Vec<PallasFp>>,
     proof: Vec<u8>,
-    #[cfg(feature = "native-fixed-verify")]
+    #[cfg(any(feature = "native-fixed-verify", feature = "wasm-fixed-verify"))]
     instance_wire: [u8; INSTANCE_BLOB_LEN],
 }
 
@@ -171,7 +173,7 @@ fn load_fixture(fixture_dir: &Path, case: &Case, wire_version: u32) -> Result<Fi
         reference_instance,
         product_columns: columns,
         proof: proof.to_vec(),
-        #[cfg(feature = "native-fixed-verify")]
+        #[cfg(any(feature = "native-fixed-verify", feature = "wasm-fixed-verify"))]
         instance_wire: wire,
     })
 }
@@ -239,7 +241,7 @@ fn main() -> Result<()> {
 
     let [fixed_case, nu6_3_enabled, nu6_3_disabled, historical_case] = &CASES;
     let fixed = load_fixture(&fixture_dir, fixed_case, 1).context(fixed_case.name)?;
-    #[cfg(feature = "native-fixed-verify")]
+    #[cfg(any(feature = "native-fixed-verify", feature = "wasm-fixed-verify"))]
     let (fixed_proof, fixed_instance) = (fixed.proof.clone(), fixed.instance_wire);
     let nu6_3 = [nu6_3_enabled, nu6_3_disabled]
         .into_iter()
@@ -267,6 +269,11 @@ fn main() -> Result<()> {
     {
         native_fixed::verify(&fixed_proof, &fixed_instance)?;
         println!("Verified pinned fixed Orchard proof and input guards through native C ABI");
+    }
+    #[cfg(feature = "wasm-fixed-verify")]
+    {
+        wasm_fixed::verify(&fixed_proof, &fixed_instance)?;
+        println!("{}", wasm_fixed::MARKER);
     }
     Ok(())
 }

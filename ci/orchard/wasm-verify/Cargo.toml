@@ -1,0 +1,20 @@
+[package]
+name = "orchard-wasm-verify"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bu-halo2 = { path = "../crates/bu-halo2", default-features = false }
+wasm-bindgen = { version = "=0.2.92", optional = true, default-features = false }
+
+[features]
+default = []
+wasm = ["bu-halo2/std", "dep:wasm-bindgen", "wasm-bindgen/std"]
+orchard-halo2 = ["bu-halo2/orchard-halo2"]
