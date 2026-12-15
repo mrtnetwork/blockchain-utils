@@ -23,6 +23,41 @@ jobs:
           set -euo pipefail
           fail() { echo "$1" >&2; exit 1; }
 
+          diagnose_fetch_failure() {
+            local status="$1" log="$2" reason="unclassified Cargo error" package
+            if [[ "$status" == 124 ]]; then
+              reason="command timed out"
+            elif [[ "$status" == 137 ]]; then
+              reason="command was killed"
+            elif [[ "$status" == 126 || "$status" == 127 ]] ||
+              grep -Eiq 'toolchain.*not installed|requires rustc|rustc .* is not supported|could not execute process .*rustc' "$log"; then
+              reason="toolchain or compiler unavailable"
+            elif grep -Eiq 'checksum.*(changed|mismatch|does not match)|failed to verify.*checksum' "$log"; then
+              reason="archive checksum failed"
+            elif grep -Eiq 'failed to parse (lock file|manifest)|lock file .*needs to be updated|unable to update lock file' "$log"; then
+              reason="locked manifest or lockfile rejected"
+            elif grep -Eiq -- '--offline was specified|offline mode' "$log"; then
+              reason="network disabled for Cargo fetch"
+            elif grep -Eiq '(got|HTTP status code|returned error:) (401|403)([^0-9]|$)' "$log"; then
+              reason="registry access was denied"
+            elif grep -Eiq '(got|HTTP status code|returned error:) 404([^0-9]|$)' "$log"; then
+              reason="registry endpoint or archive was not found"
+            elif grep -Eiq '(got|HTTP status code|returned error:) (408|429|5[0-9][0-9])([^0-9]|$)' "$log"; then
+              reason="registry returned a temporary HTTP error"
+            elif grep -Eiq 'no matching package named|failed to select a version|was yanked' "$log"; then
+              reason="registry could not resolve a pinned dependency"
+            elif grep -Eiq 'failed to download|failed to get.*as a dependency|could not resolve host|failed to connect|failed to update registry|SSL certificate' "$log"; then
+              reason="registry index or archive request failed"
+            fi
+            for package in "equihash v0.3.0" "hybrid-array v0.4.10" "sha2 v0.11.0"; do
+              if grep -Fxq "error: failed to download \`$package\`" "$log"; then
+                reason="$reason, $package"
+                break
+              fi
+            done
+            fail "ZIP244 pinned dependency fetch failed ($reason)"
+          }
+
           run_dir="$(mktemp -d "$RUNNER_TEMP/zip244-oracle.XXXXXXXX")"
           trap 'rm -rf -- "$run_dir"' EXIT
           export CARGO_HOME="$run_dir/cargo"
@@ -35,10 +70,9 @@ jobs:
           if ! sha256sum --check --status <<< '657196cac26289aafd935fa45c88698a3cf7af4c80340e172b30f0c69c629903  Cargo.lock'; then
             fail 'ZIP244 lock checksum mismatch'
           fi
-          if ! timeout --kill-after=5s 5m cargo +stable fetch --locked --target "$target" \
-            --manifest-path "$manifest" > "$run_dir/fetch.log" 2>&1; then
-            fail 'ZIP244 pinned dependency fetch failed'
-          fi
+          timeout --kill-after=5s 5m cargo +stable fetch --locked --target "$target" \
+            --manifest-path "$manifest" > "$run_dir/fetch.log" 2>&1 ||
+            diagnose_fetch_failure "$?" "$run_dir/fetch.log"
           if ! cargo +stable metadata --offline --locked --format-version 1 --filter-platform "$target" \
             --manifest-path "$manifest" > "$run_dir/metadata.json" 2> "$run_dir/metadata.log"; then
             fail 'ZIP244 locked metadata failed'
