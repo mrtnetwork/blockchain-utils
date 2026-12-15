@@ -6,7 +6,7 @@ use bls12_381::{Bls12, Scalar as ReferenceScalar};
 use bu_core::rng::ChaCha20Rng;
 use bu_curves::curve::bls::Scalar as ProductScalar;
 use bu_groth16::groth16::{Groth16Error, VerifyingKey as ProductVerifyingKey, ZcashProofBytes};
-#[cfg(not(feature = "native-prove"))]
+#[cfg(not(any(feature = "native-prove", feature = "wasm-prove-spend")))]
 use bu_zcash::sapling::prove_spend_under_ceremony_params_with_randomness;
 use bu_zcash::sapling::verify_with_scalars;
 use group::ff::Field;
@@ -19,19 +19,28 @@ mod parameters;
 #[path = "../../published_loader.rs"]
 mod published_loader;
 
-#[cfg(any(feature = "wasm-verify", feature = "published-bridges"))]
+#[cfg(all(
+    any(feature = "wasm-verify", feature = "published-bridges"),
+    not(feature = "wasm-prove-spend")
+))]
 #[path = "../../wasm-verify/bridge.rs"]
 mod wasm_verify;
 
-#[cfg(not(feature = "native-prove"))]
+#[cfg(feature = "wasm-prove-spend")]
+#[path = "../../wasm-verify/prove_spend.rs"]
+mod wasm_prove;
+
+#[cfg(not(any(feature = "native-prove", feature = "wasm-prove-spend")))]
 use fixture::DEPTH;
 use fixture::{Fixture, INPUT_LABELS};
 
 const PROOF_BYTES: usize = 192;
 const PUBLIC_FIELDS: usize = 7;
 const ANCHOR_INDEX: usize = 4;
-#[cfg(feature = "native-prove")]
+#[cfg(all(feature = "native-prove", not(feature = "wasm-prove-spend")))]
 const C_PROVE_FIXTURE_SEED: [u8; 32] = [0x6b; 32];
+#[cfg(feature = "wasm-prove-spend")]
+const WASM_PROVE_FIXTURE_SEED: [u8; 32] = [0xb7; 32];
 
 fn fixture_blinders(seed: &[u8; 32]) -> [ReferenceScalar; 2] {
     let mut rng = ChaCha20Rng::from_seed(seed);
@@ -130,10 +139,12 @@ fn main() -> Result<()> {
 
     // Domain-separated deterministic streams for this public synthetic test.
     let official_blinders = fixture_blinders(&[0x5c; 32]);
-    #[cfg(not(feature = "native-prove"))]
+    #[cfg(not(any(feature = "native-prove", feature = "wasm-prove-spend")))]
     let product_blinders = fixture_blinders(&[0xc5; 32]);
-    #[cfg(feature = "native-prove")]
+    #[cfg(all(feature = "native-prove", not(feature = "wasm-prove-spend")))]
     let product_blinders = fixture_blinders(&C_PROVE_FIXTURE_SEED);
+    #[cfg(feature = "wasm-prove-spend")]
+    let product_blinders = fixture_blinders(&WASM_PROVE_FIXTURE_SEED);
     ensure!(
         official_blinders[0] != official_blinders[1]
             && product_blinders[0] != product_blinders[1]
@@ -143,7 +154,7 @@ fn main() -> Result<()> {
         "Spend fixture uses repeated proof blinders"
     );
     let [r_official, s_official] = official_blinders;
-    #[cfg(not(feature = "native-prove"))]
+    #[cfg(not(any(feature = "native-prove", feature = "wasm-prove-spend")))]
     let [r_product, s_product] = product_blinders.map(product_scalar);
     let official_proof = groth16::create_proof(reference, &official_params, r_official, s_official)
         .context("official Sapling Spend proof creation")?;
@@ -154,7 +165,7 @@ fn main() -> Result<()> {
         .try_into()
         .map_err(|_| anyhow!("official Sapling Spend proof length"))?;
 
-    #[cfg(not(feature = "native-prove"))]
+    #[cfg(not(any(feature = "native-prove", feature = "wasm-prove-spend")))]
     let (product_wire, product_public) = {
         let (product_proof, product_public) = prove_spend_under_ceremony_params_with_randomness(
             product_params,
@@ -168,17 +179,22 @@ fn main() -> Result<()> {
             .map_err(|error| anyhow!("product encode: {error:?}"))?;
         (product_wire, product_public)
     };
-    #[cfg(feature = "native-prove")]
+    #[cfg(all(feature = "native-prove", not(feature = "wasm-prove-spend")))]
     let (product_wire, product_public_le) = {
         drop(product_params);
         sapling_native_verify::prove_spend(&loaded.bytes, &product, &C_PROVE_FIXTURE_SEED)?
+    };
+    #[cfg(feature = "wasm-prove-spend")]
+    let (product_wire, product_public_le) = {
+        drop(product_params);
+        wasm_prove::prove(&loaded.bytes, product, &WASM_PROVE_FIXTURE_SEED)?
     };
     ensure!(
         official_wire != product_wire,
         "Spend fixture proofs must be distinct"
     );
 
-    #[cfg(not(feature = "native-prove"))]
+    #[cfg(not(any(feature = "native-prove", feature = "wasm-prove-spend")))]
     {
         ensure!(
             product_public.len() == PUBLIC_FIELDS,
@@ -193,11 +209,15 @@ fn main() -> Result<()> {
             );
         }
     }
-    #[cfg(feature = "native-prove")]
+    #[cfg(all(feature = "native-prove", not(feature = "wasm-prove-spend")))]
+    let producer = "native C";
+    #[cfg(feature = "wasm-prove-spend")]
+    let producer = "WASM";
+    #[cfg(any(feature = "native-prove", feature = "wasm-prove-spend"))]
     for ((label, expected), actual) in INPUT_LABELS[1..].iter().zip(public).zip(product_public_le) {
         ensure!(
             actual == expected.to_bytes(),
-            "native C Spend input mismatch at {label}"
+            "{producer} Spend input mismatch at {label}"
         );
     }
     println!("Matched 7 canonical Sapling Spend public inputs");
@@ -218,21 +238,27 @@ fn main() -> Result<()> {
     )?;
     println!("Rejected altered Sapling Spend anchor with both verifiers for both proofs");
     println!("Verified Sapling Spend ceremony interoperability");
-    #[cfg(all(feature = "native-verify", not(feature = "published-bridges")))]
+    #[cfg(all(
+        feature = "native-verify",
+        not(any(feature = "published-bridges", feature = "wasm-prove-spend"))
+    ))]
     sapling_native_verify::verify_spend(
         &loaded.bytes,
         &official_wire,
         &product_wire,
         &public.map(|field| field.to_bytes()),
     )?;
-    #[cfg(all(feature = "wasm-verify", not(feature = "published-bridges")))]
+    #[cfg(all(
+        feature = "wasm-verify",
+        not(any(feature = "published-bridges", feature = "wasm-prove-spend"))
+    ))]
     wasm_verify::verify(
         &loaded.bytes,
         &official_wire,
         &product_wire,
         &public.map(|field| field.to_bytes()),
     )?;
-    #[cfg(feature = "published-bridges")]
+    #[cfg(all(feature = "published-bridges", not(feature = "wasm-prove-spend")))]
     {
         let public_le = public.map(|field| field.to_bytes());
         sapling_native_verify::verify_published_spend(
@@ -243,8 +269,10 @@ fn main() -> Result<()> {
         )?;
         wasm_verify::verify_published(&loaded.bytes, &official_wire, &product_wire, &public_le)?;
     }
-    #[cfg(feature = "native-prove")]
+    #[cfg(all(feature = "native-prove", not(feature = "wasm-prove-spend")))]
     println!("Created a 192-byte Sapling Spend proof through native C ABI and cross-verified it with 224 public input bytes");
+    #[cfg(feature = "wasm-prove-spend")]
+    println!("Created a 192-byte Sapling Spend proof through WASM and cross-verified it with 224 public input bytes");
     #[cfg(feature = "published-loader")]
     println!("Validated published Sapling Spend parameter tables and verified both proofs with the lean key");
     Ok(())

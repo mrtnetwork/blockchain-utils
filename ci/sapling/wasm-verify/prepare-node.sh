@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -lt 1 || $# -gt 2 || ${1:-} != /* || ( $# == 2 && $2 != --published && $2 != --prove-output ) ]]; then
-  echo 'Supply an absolute temporary build directory for the Sapling WASM verifier and optionally --published or --prove-output' >&2
+if [[ $# -lt 1 || $# -gt 2 || ${1:-} != /* || ( $# == 2 && $2 != --published && $2 != --prove-output && $2 != --prove-spend ) ]]; then
+  echo 'Supply an absolute temporary build directory for the Sapling WASM verifier and optionally --published, --prove-output or --prove-spend' >&2
   exit 1
 fi
 build_dir="$1"
@@ -18,6 +18,10 @@ elif [[ ${2:-} == --prove-output ]]; then
   features+=,output-prove
   smoke_script=prove-output.cjs
   expected_smoke='Verified Sapling Output WASM generated prove and RNG exports'
+elif [[ ${2:-} == --prove-spend ]]; then
+  features+=,output-prove
+  smoke_script=prove-spend.cjs
+  expected_smoke='Verified Sapling Spend WASM generated prove and RNG exports'
 fi
 source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 

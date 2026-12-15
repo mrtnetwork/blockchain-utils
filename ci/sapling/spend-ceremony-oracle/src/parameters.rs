@@ -90,7 +90,8 @@ pub(crate) struct Loaded {
         feature = "native-verify",
         feature = "wasm-verify",
         feature = "native-prove",
-        feature = "published-bridges"
+        feature = "published-bridges",
+        feature = "wasm-prove-spend"
     ))]
     pub bytes: Vec<u8>,
 }
@@ -147,7 +148,8 @@ pub(crate) fn load(path: &Path) -> Result<Loaded> {
             feature = "native-verify",
             feature = "wasm-verify",
             feature = "native-prove",
-            feature = "published-bridges"
+            feature = "published-bridges",
+            feature = "wasm-prove-spend"
         ))]
         bytes,
     })
