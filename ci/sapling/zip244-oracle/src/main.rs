@@ -1,3 +1,4 @@
+extern crate alloc;
 extern crate bu_curves as sapling_curves;
 extern crate self as bu_curves;
 
