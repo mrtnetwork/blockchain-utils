@@ -1,0 +1,41 @@
+name: Orchard NU6.3 restricted Action interoperability
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  orchard-nu63-action:
+    if: ${{ contains(github.event.head_commit.message, '[test-orchard-nu63-action]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prove and verify a synthetic restricted Action
+        working-directory: ci/orchard/nu63-oracle
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_dir="$(mktemp -d "$RUNNER_TEMP/orchard-nu63-action.XXXXXXXX")"
+          trap 'rm -rf -- "$run_dir"' EXIT
+          export CARGO_TARGET_DIR="$run_dir/target"
+          stdout="$run_dir/stdout"
+          if ! cargo +stable run --locked --release > "$stdout" 2> "$run_dir/stderr"; then
+            echo 'Orchard NU6.3 restricted Action check failed' >&2
+            exit 1
+          fi
+          if ! cmp -s "$stdout" - <<'EXPECTED'
+          Matched 10 canonical Orchard NU6.3 instance limbs for one restricted Action
+          Verified one 4,992-byte Orchard NU6.3 proof with official and product verifiers
+          Rejected the Orchard NU6.3 proof with a changed canonical anchor
+          EXPECTED
+          then
+            echo 'Expected exactly three Orchard NU6.3 restricted Action markers' >&2
+            exit 1
+          fi
+          cat "$stdout"

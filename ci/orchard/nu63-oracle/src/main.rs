@@ -1,0 +1,249 @@
+use std::slice;
+
+use anyhow::{anyhow, ensure, Context, Result};
+use bu_halo2::orchard_halo2::{
+    bridge::{self, CIRCUIT_K, INSTANCE_BLOB_LEN, PROOF_LEN},
+    crypto_context::DefaultCryptoContext,
+    field::PallasFp,
+    orchard::verifier::OrchardBatchVerifyProofInputs,
+    orchard::{circuit::OrchardProtocolVersion, verifier::DefaultOrchardVerifier},
+};
+use group::{ff::PrimeField, GroupEncoding};
+use halo2_proofs::plonk::Error as ReferenceProofError;
+use incrementalmerkletree::{frontier::Frontier, Hashable};
+use orchard::{
+    builder::SpendInfo,
+    bundle::{BundleVersion, Flags},
+    circuit::{Circuit, Instance, OrchardCircuitVersion, ProvingKey},
+    keys::{FullViewingKey, Scope, SpendValidatingKey, SpendingKey},
+    note::{ExtractedNoteCommitment, NoteVersion, RandomSeed, Rho},
+    tree::{MerkleHashOrchard, MerklePath},
+    value::{NoteValue, ValueCommitTrapdoor, ValueCommitment},
+    Address, Anchor, Note, Proof,
+};
+use pasta_curves::{
+    arithmetic::{Coordinates, CurveAffine},
+    pallas,
+};
+use rand::{rngs::Xoshiro256PlusPlus, SeedableRng};
+
+const WIRE_VERSION: u32 = 2;
+const DISABLE_CROSS_ADDRESS: bool = true;
+const POSITION: u32 = 5;
+const REFERENCE_VERSION: OrchardCircuitVersion = OrchardCircuitVersion::PostNu6_3;
+
+fn note(address: Address, value: u64, rho: Rho, seed: [u8; 32]) -> Result<Note> {
+    let rseed =
+        Option::from(RandomSeed::from_bytes(seed, &rho)).context("invalid fixture rseed")?;
+    Option::from(Note::from_parts(
+        address,
+        NoteValue::from_raw(value),
+        rho,
+        rseed,
+        NoteVersion::V2,
+    ))
+    .context("invalid fixture note")
+}
+
+fn membership(cmx: ExtractedNoteCommitment) -> Result<(Anchor, MerklePath)> {
+    let mut frontier = Frontier::<MerkleHashOrchard, 32>::empty();
+    for index in 0..POSITION {
+        let leaf = pallas::Base::from(u64::from(index) + 37).to_repr();
+        let leaf = Option::from(MerkleHashOrchard::from_bytes(&leaf))
+            .context("invalid fixture prefix leaf")?;
+        ensure!(frontier.append(leaf), "fixture prefix is full");
+    }
+    ensure!(
+        frontier.append(MerkleHashOrchard::from_cmx(&cmx)),
+        "fixture tree is full"
+    );
+    let anchor = Anchor::from(frontier.root());
+    let path = frontier
+        .witness(|address| Some(MerkleHashOrchard::empty_root(address.level())))
+        .map_err(|_| anyhow!("fixture authentication path is incomplete"))?
+        .context("fixture authentication path is missing")?;
+    let path = MerklePath::from(path);
+    ensure!(
+        path.position() == POSITION && path.root(cmx) == anchor,
+        "fixture path does not authenticate the consumed note"
+    );
+    Ok((anchor, path))
+}
+
+fn coordinates(encoded: &[u8; 32], name: &str) -> Result<([u8; 32], [u8; 32])> {
+    let point = Option::<pallas::Affine>::from(pallas::Affine::from_bytes(encoded))
+        .with_context(|| format!("invalid compressed {name}"))?;
+    ensure!(
+        point.to_bytes() == *encoded,
+        "noncanonical compressed {name}"
+    );
+    let coords = Option::<Coordinates<pallas::Affine>>::from(point.coordinates())
+        .with_context(|| format!("identity {name}"))?;
+    Ok((coords.x().to_repr(), coords.y().to_repr()))
+}
+
+fn product_instances(
+    limbs: &[[u8; 32]; 10],
+    version: OrchardProtocolVersion,
+) -> Result<Vec<Vec<Vec<PallasFp>>>> {
+    let wire: &[u8; 320] = limbs.as_flattened().try_into()?;
+    ensure!(wire.len() == INSTANCE_BLOB_LEN, "wrong instance wire width");
+    let columns = bridge::parse_instances(wire, version, DISABLE_CROSS_ADDRESS)
+        .map_err(|error| anyhow!("product instance parser: {error:?}"))?;
+    let [column] = columns.as_slice() else {
+        return Err(anyhow!("expected exactly one product action"));
+    };
+    let names = [
+        "anchor",
+        "cv.x",
+        "cv.y",
+        "nf",
+        "rk.x",
+        "rk.y",
+        "cmx",
+        "enable_spend",
+        "enable_output",
+        "disable_cross_address",
+    ];
+    ensure!(
+        column.len() == names.len(),
+        "wrong product instance row count"
+    );
+    for ((field, expected), name) in column.iter().zip(limbs).zip(names) {
+        ensure!(
+            field.to_le_bytes() == *expected,
+            "different instance limb {name}"
+        );
+    }
+    Ok(columns.into_iter().map(|column| vec![column]).collect())
+}
+
+fn main() -> Result<()> {
+    // These fixed inputs and RNG seed are for this synthetic Action.
+    let spending_key = Option::<SpendingKey>::from(SpendingKey::from_bytes([0x35; 32]))
+        .context("invalid fixture spending key")?;
+    let fvk = FullViewingKey::from(&spending_key);
+    let recipient = fvk.address_at(7u32, Scope::External);
+    let rho = Option::from(Rho::from_bytes(&pallas::Base::from(29u64).to_repr()))
+        .context("invalid spent-note rho")?;
+    let spent = note(recipient, 91, rho, [0x59; 32])?;
+    let nf = spent.nullifier(&fvk);
+    let output_rho =
+        Option::from(Rho::from_bytes(&nf.to_bytes())).context("invalid output-note rho")?;
+    let output = note(recipient, 43, output_rho, [0x86; 32])?;
+    let (anchor, path) = membership(spent.commitment().into())?;
+    let cmx = ExtractedNoteCommitment::from(output.commitment());
+
+    let alpha = pallas::Scalar::from(67u64);
+    let rk = SpendValidatingKey::from(fvk.clone()).randomize(&alpha);
+    let rcv = Option::<ValueCommitTrapdoor>::from(ValueCommitTrapdoor::from_bytes(
+        pallas::Scalar::from(73u64).to_repr(),
+    ))
+    .context("invalid fixture value commitment trapdoor")?;
+    let cv = ValueCommitment::derive(spent.value() - output.value(), rcv.clone());
+    let flags =
+        Flags::from_byte(0b011, BundleVersion::ironwood_v3()).context("invalid fixture flags")?;
+    ensure!(
+        flags.spends_enabled() && flags.outputs_enabled() && !flags.cross_address_enabled(),
+        "wrong Orchard restriction flags"
+    );
+
+    let (cv_x, cv_y) = coordinates(&cv.to_bytes(), "value commitment")?;
+    let (rk_x, rk_y) = coordinates(&rk.clone().into(), "randomized key")?;
+    let enabled = pallas::Base::from(1u64).to_repr();
+    let limbs = [
+        anchor.to_bytes(),
+        cv_x,
+        cv_y,
+        nf.to_bytes(),
+        rk_x,
+        rk_y,
+        cmx.to_bytes(),
+        enabled,
+        enabled,
+        enabled,
+    ];
+    let product_version = bridge::parse_version(WIRE_VERSION)
+        .map_err(|error| anyhow!("product wire version: {error:?}"))?;
+    ensure!(
+        product_version == OrchardProtocolVersion::V3,
+        "wrong product circuit version"
+    );
+    let instances = product_instances(&limbs, product_version)?;
+
+    let anchor_field = Option::<pallas::Base>::from(pallas::Base::from_repr(limbs[0]))
+        .context("invalid fixture anchor")?;
+    let changed_anchor = Anchor::from(anchor_field + pallas::Base::from(1u64));
+    let mut changed_limbs = limbs;
+    changed_limbs[0] = changed_anchor.to_bytes();
+    ensure!(changed_limbs[0] != limbs[0], "changed anchor is unchanged");
+    let changed_instances = product_instances(&changed_limbs, product_version)?;
+
+    let reference_instance = Instance::from_parts(anchor, cv.clone(), nf, rk.clone(), cmx, flags)
+        .context("invalid reference instance")?;
+    let changed_reference_instance = Instance::from_parts(changed_anchor, cv, nf, rk, cmx, flags)
+        .context("invalid changed reference instance")?;
+    let spend = SpendInfo::new(fvk, spent, path).context("invalid fixture spend")?;
+    let circuit = Circuit::from_action_context(spend, output, alpha, rcv, REFERENCE_VERSION)
+        .context("invalid fixture Action")?;
+
+    let reference_key = ProvingKey::build(REFERENCE_VERSION);
+    let proof = Proof::create(
+        &reference_key,
+        &[circuit],
+        slice::from_ref(&reference_instance),
+        // Reproducible randomness for this public synthetic proof only.
+        Xoshiro256PlusPlus::from_seed([0x78; 32]),
+    )
+    .context("official NU6.3 proof creation failed")?;
+    let reference_verifier = reference_key.verifying_key();
+    drop(reference_key);
+
+    let proof_bytes = proof.as_ref();
+    ensure!(
+        proof_bytes.len() == 4992
+            && proof_bytes.len() == PROOF_LEN
+            && proof_bytes.len() == Proof::expected_proof_size(1),
+        "wrong single-Action proof width"
+    );
+    proof
+        .verify(&reference_verifier, slice::from_ref(&reference_instance))
+        .context("official verifier rejected the NU6.3 proof")?;
+    ensure!(
+        matches!(
+            proof.verify(
+                &reference_verifier,
+                slice::from_ref(&changed_reference_instance)
+            ),
+            Err(ReferenceProofError::ConstraintSystemFailure | ReferenceProofError::Opening)
+        ),
+        "official verifier did not reject the changed canonical anchor as a proof failure"
+    );
+    drop(reference_verifier);
+
+    let product = DefaultOrchardVerifier::build(&DefaultCryptoContext, product_version, CIRCUIT_K)
+        .map_err(|error| anyhow!("build product verifier: {error:?}"))?;
+    ensure!(
+        product
+            .verify_orchard_proof(&OrchardBatchVerifyProofInputs {
+                proof_bytes: proof_bytes.to_vec(),
+                instances,
+            })
+            .map_err(|error| anyhow!("product NU6.3 verification: {error:?}"))?,
+        "product verifier rejected the NU6.3 proof"
+    );
+    ensure!(
+        !product
+            .verify_orchard_proof(&OrchardBatchVerifyProofInputs {
+                proof_bytes: proof_bytes.to_vec(),
+                instances: changed_instances,
+            })
+            .map_err(|error| anyhow!("product changed-anchor verification: {error:?}"))?,
+        "product verifier accepted the changed canonical anchor"
+    );
+
+    println!("Matched 10 canonical Orchard NU6.3 instance limbs for one restricted Action");
+    println!("Verified one 4,992-byte Orchard NU6.3 proof with official and product verifiers");
+    println!("Rejected the Orchard NU6.3 proof with a changed canonical anchor");
+    Ok(())
+}

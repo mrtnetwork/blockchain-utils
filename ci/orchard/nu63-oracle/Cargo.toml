@@ -1,0 +1,17 @@
+[package]
+name = "orchard-nu63-action-oracle"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "=1.0.105"
+bu-halo2 = { path = "../crates/bu-halo2" }
+group = "=0.14.0"
+halo2_proofs = { version = "=0.4.1", default-features = false }
+incrementalmerkletree = { version = "=0.9.0", default-features = false }
+orchard = { version = "=0.16.0", default-features = false, features = ["circuit"] }
+pasta_curves = "=0.6.1"
+rand = { version = "=0.10.5", default-features = false }
