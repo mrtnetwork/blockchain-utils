@@ -18,6 +18,7 @@
 
 use alloc::string::ToString;
 use alloc::vec::Vec;
+use bu_varuna::keys::aleo::address::AleoAddress;
 
 use crate::bhp_circuit::{bhp512_hash_circuit_field, inverse_field};
 use crate::builder::{Builder, CBool, CField, ExecError};
@@ -67,6 +68,7 @@ impl ResolvedOperand<'_> {
             Self::Literal(Literal::U64(_)) => Some("u64"),
             Self::Literal(Literal::Field(_)) => Some("field"),
             Self::Literal(Literal::Bool(_)) => Some("boolean"),
+            Self::Literal(Literal::Address(_)) => Some("address"),
             Self::Literal(_) => None,
         }
     }
@@ -78,6 +80,17 @@ impl ResolvedOperand<'_> {
             Self::Literal(Literal::U64(value)) => Ok(CValue::U64(CU64::new_constant(b, *value))),
             Self::Literal(Literal::Field(value)) => Ok(CValue::Field(b.constant(*value))),
             Self::Literal(Literal::Bool(value)) => Ok(CValue::Bool(b.const_bool(*value))),
+            Self::Literal(Literal::Address(text)) => {
+                if !text.starts_with("aleo1") {
+                    return Err(ExecError::Parse);
+                }
+                let address = text.parse::<AleoAddress>().map_err(|_| ExecError::Parse)?;
+                // The decoder already validated canonical coordinates and subgroup membership.
+                let (x, y) = address.point().affine_xy().map_err(|_| ExecError::Parse)?;
+                Ok(CValue::Address(CAddress::from_group(
+                    CGroup::from_const_coords(b, x, y),
+                )))
+            }
             Self::Literal(_) => Err(ExecError::Unsupported),
         }
     }
