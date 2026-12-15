@@ -11,3 +11,4 @@ bu-core = { path = "../crates/bu-core", default-features = false, features = ["a
 bu-curves = { path = "../crates/bu-curves", default-features = false, features = ["alloc"] }
 zcash_primitives = { version = "=0.31.0", default-features = false }
 zcash_protocol = { version = "=0.11.0", default-features = false }
+zcash_transparent = { version = "=0.11.0", default-features = false }

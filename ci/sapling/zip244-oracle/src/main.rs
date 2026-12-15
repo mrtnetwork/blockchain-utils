@@ -10,6 +10,7 @@ pub mod curve {
     pub use sapling_curves::curve::{bls, error, jubjub, traits};
 }
 
+mod shielded;
 mod transaction;
 
 use std::{env, fs::File, io::Read, path::Path, process::ExitCode};
@@ -219,9 +220,11 @@ fn compare_reference(wire: &[u8], case: &Case) -> Result<(), &'static str> {
 fn run() -> Result<(), &'static str> {
     let mut args = env::args_os().skip(1);
     let path = args.next().ok_or("expected a fixture source path")?;
-    if args.next().is_some() {
-        return Err("expected a fixture source path");
-    }
+    let check_shielded = match args.next() {
+        None => false,
+        Some(mode) if mode == "--shielded" && args.next().is_none() => true,
+        Some(_) => return Err("expected a fixture source path and optional --shielded"),
+    };
     let source = read_fixture_source(Path::new(&path))?;
     let (_, zip244) = source
         .split_once("\npub mod zip_0244 {\n")
@@ -237,10 +240,16 @@ fn run() -> Result<(), &'static str> {
             .ok_or("ZIP 244 fixture index")?;
         compare_reference(&fixture_wire(source_case, case)?, case)?;
     }
+    if check_shielded {
+        shielded::compare_all(zip244.split(marker).skip(1))?;
+    }
     for case in &CASES {
         println!("{}", case.marker);
     }
     println!("ZIP244 oracle ok");
+    if check_shielded {
+        println!("ZIP244 shielded signature digests for 10 public vectors ok");
+    }
     Ok(())
 }
 

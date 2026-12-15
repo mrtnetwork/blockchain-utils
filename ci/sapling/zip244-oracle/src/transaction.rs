@@ -13,7 +13,8 @@ const MAX_TRANSACTION_BYTES: usize = 2_000_000;
 const MAX_COMPACT_SIZE: u64 = 0x0200_0000;
 const MAX_MONEY: u64 = 21_000_000 * 100_000_000;
 const V5_HEADER_BYTES: usize = 20;
-const MIN_INPUT_BYTES: usize = 36 + 1 + 4;
+const OUTPOINT_BYTES: usize = 36;
+const MIN_INPUT_BYTES: usize = OUTPOINT_BYTES + 1 + 4;
 const MIN_OUTPUT_BYTES: usize = 8 + 1;
 const SAPLING_SPEND_BYTES: usize = 32 + 32 + 32;
 const SAPLING_OUTPUT_BYTES: usize = 32 + 32 + 32 + 580 + 80;
@@ -69,6 +70,61 @@ pub struct V5TransactionDigests {
 /// consensus rules, proofs or signatures.
 /// Other versions and consensus branches return [`Error::Unsupported`].
 pub fn v5_transaction_digests(transaction: &[u8]) -> Result<V5TransactionDigests> {
+    let parsed = parse_v5_digests(transaction, None)?;
+    Ok(V5TransactionDigests {
+        txid: parsed.effect_digest,
+        auth_digest: digest(
+            &parsed.branch.personalization(b"ZTxAuthHash_"),
+            &[
+                &finish(parsed.script_sigs),
+                &digest(b"ZTxAuthSapliHash", &parsed.sapling_auth),
+                &digest(b"ZTxAuthOrchaHash", &parsed.orchard_auth),
+            ],
+        ),
+    })
+}
+
+/// A previous transparent output supplied in the same order as the transaction inputs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct V5PreviousOutput<'a> {
+    /// The raw 32-byte transaction ID followed by the little-endian output index.
+    pub outpoint: [u8; OUTPOINT_BYTES],
+    /// The value of the previous output, from zero through 2,100,000,000,000,000 zatoshis.
+    pub amount_zatoshis: u64,
+    /// The raw scriptPubKey, without a CompactSize prefix.
+    pub script_pubkey: &'a [u8],
+}
+
+/// Derive the NU5 V5 ZIP 244 shielded signature digest in native hash byte order.
+///
+/// For a transaction with ordinary transparent inputs, supply one authenticated
+/// previous output per input in wire order. The outpoints must match exactly.
+/// A coinbase transaction or a transaction with no transparent inputs requires
+/// an empty slice. Previous-output script lengths must be at most 0x0200_0000.
+///
+/// This digest uses fixed SIGHASH_ALL and commits to the transaction effects
+/// and the supplied previous outputs. The caller is responsible for obtaining
+/// those outputs from a trusted source. Wire limits and structural checks are
+/// the same as in [`v5_transaction_digests`].
+pub fn v5_shielded_signature_digest(
+    transaction: &[u8],
+    previous_outputs: &[V5PreviousOutput<'_>],
+) -> Result<[u8; 32]> {
+    Ok(parse_v5_digests(transaction, Some(previous_outputs))?.effect_digest)
+}
+
+struct ParsedV5Digests<'a> {
+    branch: V5Branch,
+    effect_digest: [u8; 32],
+    script_sigs: Blake2b,
+    sapling_auth: [&'a [u8]; 4],
+    orchard_auth: [&'a [u8]; 2],
+}
+
+fn parse_v5_digests<'a>(
+    transaction: &'a [u8],
+    previous_outputs: Option<&[V5PreviousOutput<'_>]>,
+) -> Result<ParsedV5Digests<'a>> {
     if transaction.len() > MAX_TRANSACTION_BYTES {
         return Err(Error::InvalidLength);
     }
@@ -87,13 +143,45 @@ pub fn v5_transaction_digests(transaction: &[u8]) -> Result<V5TransactionDigests
     if inputs > remaining.len() / MIN_INPUT_BYTES {
         return Err(Error::InvalidLength);
     }
+    let mut signing_inputs = if let Some(records) = previous_outputs {
+        let coinbase = inputs == 1
+            && remaining[..32] == [0; 32]
+            && remaining[32..OUTPOINT_BYTES] == u32::MAX.to_le_bytes();
+        let required = if coinbase { 0 } else { inputs };
+        if records.len() != required {
+            return Err(Error::InvalidLength);
+        }
+        (required != 0).then(|| {
+            (
+                records,
+                hasher(b"ZTxTrAmountsHash"),
+                hasher(b"ZTxTrScriptsHash"),
+            )
+        })
+    } else {
+        None
+    };
+
     let mut prevouts = hasher(b"ZTxIdPrevoutHash");
     let mut sequences = hasher(b"ZTxIdSequencHash");
-    let mut scripts = hasher(b"ZTxAuthTransHash");
-    for _ in 0..inputs {
-        prevouts.update(take(&mut remaining, 36)?);
-        scripts.update(take_script(&mut remaining)?);
+    let mut script_sigs = hasher(b"ZTxAuthTransHash");
+    for index in 0..inputs {
+        let outpoint = take_array::<OUTPOINT_BYTES>(&mut remaining)?;
+        prevouts.update(outpoint);
+        let script_sig = take_script(&mut remaining)?;
+        if previous_outputs.is_none() {
+            script_sigs.update(script_sig);
+        }
         sequences.update(take(&mut remaining, 4)?);
+
+        if let Some((records, amounts, script_pubkeys)) = &mut signing_inputs {
+            let previous = &records[index];
+            if previous.outpoint != *outpoint || previous.amount_zatoshis > MAX_MONEY {
+                return Err(Error::InvalidEncoding);
+            }
+            amounts.update(&previous.amount_zatoshis.to_le_bytes());
+            hash_script_pubkey(script_pubkeys, previous.script_pubkey)?;
+        }
     }
 
     let outputs = compact_size(&mut remaining)?;
@@ -117,13 +205,22 @@ pub fn v5_transaction_digests(transaction: &[u8]) -> Result<V5TransactionDigests
     }
 
     let mut transparent = hasher(b"ZTxIdTranspaHash");
-    if inputs != 0 || outputs != 0 {
+    if let Some((_, amounts, script_pubkeys)) = signing_inputs {
+        transparent.update(&[0x01]); // SIGHASH_ALL.
+        transparent.update(&finish(prevouts));
+        transparent.update(&finish(amounts));
+        transparent.update(&finish(script_pubkeys));
+        transparent.update(&finish(sequences));
+        transparent.update(&finish(output_hash));
+        transparent.update(&digest(b"Zcash___TxInHash", &[]));
+    } else if inputs != 0 || outputs != 0 {
         transparent.update(&finish(prevouts));
         transparent.update(&finish(sequences));
         transparent.update(&finish(output_hash));
     }
-    Ok(V5TransactionDigests {
-        txid: digest(
+    Ok(ParsedV5Digests {
+        branch,
+        effect_digest: digest(
             &branch.personalization(b"ZcashTxHash_"),
             &[
                 &digest(b"ZTxIdHeadersHash", &[header]),
@@ -132,14 +229,13 @@ pub fn v5_transaction_digests(transaction: &[u8]) -> Result<V5TransactionDigests
                 &orchard,
             ],
         ),
-        auth_digest: digest(
-            &branch.personalization(b"ZTxAuthHash_"),
-            &[&finish(scripts), &sapling_auth, &orchard_auth],
-        ),
+        script_sigs,
+        sapling_auth,
+        orchard_auth,
     })
 }
 
-fn sapling_digests(remaining: &mut &[u8]) -> Result<([u8; 32], [u8; 32])> {
+fn sapling_digests<'a>(remaining: &mut &'a [u8]) -> Result<([u8; 32], [&'a [u8]; 4])> {
     let spends = compact_size(remaining)?;
     if spends != 0 {
         // Reserve space for the output count, shared anchor and mandatory tail.
@@ -156,10 +252,7 @@ fn sapling_digests(remaining: &mut &[u8]) -> Result<([u8; 32], [u8; 32])> {
     let spend_bodies = take(remaining, spends * SAPLING_SPEND_BYTES)?;
     let outputs = compact_size(remaining)?;
     if spends == 0 && outputs == 0 {
-        return Ok((
-            digest(b"ZTxIdSaplingHash", &[]),
-            digest(b"ZTxAuthSapliHash", &[]),
-        ));
+        return Ok((digest(b"ZTxIdSaplingHash", &[]), [&[]; 4]));
     }
     let spend_proof_bytes = spends * SAPLING_PROOF_BYTES;
     let spend_auth_bytes = spends * SAPLING_SPEND_AUTH_BYTES;
@@ -195,10 +288,7 @@ fn sapling_digests(remaining: &mut &[u8]) -> Result<([u8; 32], [u8; 32])> {
             b"ZTxIdSaplingHash",
             &[&spend_digest, &output_digest, balance],
         ),
-        digest(
-            b"ZTxAuthSapliHash",
-            &[spend_proofs, spend_auth, output_proofs, binding],
-        ),
+        [spend_proofs, spend_auth, output_proofs, binding],
     ))
 }
 
@@ -268,13 +358,10 @@ fn sapling_output_digest(remaining: &mut &[u8], outputs: usize) -> Result<[u8; 3
     ))
 }
 
-fn orchard_digests(remaining: &mut &[u8]) -> Result<([u8; 32], [u8; 32])> {
+fn orchard_digests<'a>(remaining: &mut &'a [u8]) -> Result<([u8; 32], [&'a [u8]; 2])> {
     let actions = compact_size(remaining)?;
     if actions == 0 {
-        return Ok((
-            digest(b"ZTxIdOrchardHash", &[]),
-            digest(b"ZTxAuthOrchaHash", &[]),
-        ));
+        return Ok((digest(b"ZTxIdOrchardHash", &[]), [&[]; 2]));
     }
 
     let action_bytes = remaining
@@ -347,7 +434,7 @@ fn orchard_digests(remaining: &mut &[u8]) -> Result<([u8; 32], [u8; 32])> {
                 anchor,
             ],
         ),
-        digest(b"ZTxAuthOrchaHash", &[proof, signatures]),
+        [proof, signatures],
     ))
 }
 
@@ -386,6 +473,26 @@ fn take_script<'a>(remaining: &mut &'a [u8]) -> Result<&'a [u8]> {
     let len = compact_size(remaining)?;
     take(remaining, len)?;
     Ok(&encoded[..encoded.len() - remaining.len()])
+}
+
+fn hash_script_pubkey(state: &mut Blake2b, script: &[u8]) -> Result<()> {
+    let len = u32::try_from(script.len()).map_err(|_| Error::InvalidEncoding)?;
+    if u64::from(len) > MAX_COMPACT_SIZE {
+        return Err(Error::InvalidEncoding);
+    }
+    match len {
+        0..=0xfc => state.update(&[len as u8]),
+        0xfd..=0xffff => {
+            state.update(&[0xfd]);
+            state.update(&(len as u16).to_le_bytes());
+        }
+        _ => {
+            state.update(&[0xfe]);
+            state.update(&len.to_le_bytes());
+        }
+    }
+    state.update(script);
+    Ok(())
 }
 
 fn hasher(personal: &[u8; 16]) -> Blake2b {

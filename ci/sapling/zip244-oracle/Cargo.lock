@@ -1111,6 +1111,7 @@ dependencies = [
  "bu-curves",
  "zcash_primitives",
  "zcash_protocol",
+ "zcash_transparent",
 ]
 
 [[package]]

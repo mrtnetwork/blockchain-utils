@@ -9,7 +9,13 @@ permissions:
 
 jobs:
   zip244-oracle:
-    if: ${{ contains(github.event.head_commit.message, '[test-zip244]') }}
+    if: >-
+      ${{ contains(github.event.head_commit.message, '[test-zip244]')
+          || contains(github.event.head_commit.message, '[test-zip244-shielded]') }}
+    env:
+      ZIP244_ORACLE_MODE: >-
+        ${{ contains(github.event.head_commit.message, '[test-zip244-shielded]')
+            && 'shielded' || 'transactions' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -22,6 +28,12 @@ jobs:
         run: |
           set -euo pipefail
           fail() { echo "$1" >&2; exit 1; }
+
+          case "$ZIP244_ORACLE_MODE" in
+            transactions) oracle_args=() ;;
+            shielded) oracle_args=(--shielded) ;;
+            *) fail 'ZIP244 oracle mode mismatch' ;;
+          esac
 
           diagnose_metadata_failure() {
             local status="$1" summary
@@ -122,7 +134,7 @@ jobs:
           target=x86_64-unknown-linux-gnu
           manifest="$(realpath -- Cargo.toml)"
 
-          if ! sha256sum --check --status <<< '657196cac26289aafd935fa45c88698a3cf7af4c80340e172b30f0c69c629903  Cargo.lock'; then
+          if ! sha256sum --check --status <<< '030129696db436d8bd914084e6f6d1c8fd16d47ddcc1775c73be744e2567752f  Cargo.lock'; then
             fail 'ZIP244 lock checksum mismatch'
           fi
           timeout --kill-after=5s 5m cargo +stable metadata --locked --format-version 1 --filter-platform "$target" \
@@ -136,12 +148,20 @@ jobs:
             . as $metadata
             | ($metadata | registry_package("zcash_primitives"; "0.31.0")) as $reference
             | ($metadata | registry_package("zcash_protocol"; "0.11.0")) as $protocol
+            | ($metadata | registry_package("zcash_transparent"; "0.11.0")) as $transparent
             | $metadata.resolve.root as $root
             | ([$metadata.packages[] | select(.id == $root)] | one) as $runner
             | select($runner.name == "zip244-oracle" and $runner.manifest_path == $root_manifest)
             | ([$metadata.resolve.nodes[] | select(.id == $root)] | one) as $direct
             | select(any($direct.deps[]; .pkg == $reference.id))
             | select(any($direct.deps[]; .pkg == $protocol.id))
+            | select(any($direct.deps[]; .pkg == $transparent.id))
+            | select(any($runner.dependencies[];
+                .name == "zcash_transparent" and .req == "=0.11.0"
+                and .source == $transparent.source and .kind == null
+                and .uses_default_features == false))
+            | ([$metadata.resolve.nodes[] | select(.id == $transparent.id)] | one) as $transparent_resolved
+            | select(all($transparent_resolved.features[]; . != "default" and . != "transparent-inputs"))
             | ([$metadata.resolve.nodes[] | select(.id == $reference.id)] | one) as $resolved
             | select(all($resolved.features[]; . != "default" and . != "circuits" and . != "multicore" and . != "transparent-inputs"))
             | $reference.manifest_path
@@ -165,7 +185,7 @@ jobs:
             fail 'ZIP244 oracle build failed'
           fi
           oracle="$CARGO_TARGET_DIR/$target/debug/zip244-oracle"
-          if ! timeout --kill-after=5s 30s "$oracle" "$fixture" \
+          if ! timeout --kill-after=5s 30s "$oracle" "$fixture" "${oracle_args[@]}" \
             > "$run_dir/stdout" 2> "$run_dir/stderr"; then
             fail 'ZIP244 fixture comparison failed'
           fi
@@ -177,6 +197,9 @@ jobs:
           ZIP244 Orchard vector 6 ok
           ZIP244 oracle ok
           EXPECTED
+          if [[ "$ZIP244_ORACLE_MODE" == shielded ]]; then
+            printf '%s\n' 'ZIP244 shielded signature digests for 10 public vectors ok' >> "$run_dir/expected.stdout"
+          fi
           if [[ -s "$run_dir/stderr" ]] || ! cmp -s -- "$run_dir/expected.stdout" "$run_dir/stdout"; then
             fail 'ZIP244 result markers mismatch'
           fi
