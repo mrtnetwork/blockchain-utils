@@ -1,0 +1,71 @@
+name: ZIP 244 generated WASM transport
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  zip244-wasm:
+    if: ${{ contains(github.event.head_commit.message, '[test-zip244-wasm]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check ZIP 244 digest bytes through generated Node bindings
+        working-directory: ci/sapling/zip244-wasm-verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_dir="$(mktemp -d "$RUNNER_TEMP/zip244-wasm.XXXXXXXX")"
+          trap 'rm -rf -- "$run_dir"' EXIT
+
+          node_version="$(node --version)"
+          if [[ ! "$node_version" =~ ^v([1-9][0-9]*)\.[0-9]+\.[0-9]+$ ]] || (( BASH_REMATCH[1] < 18 )); then
+            echo 'ZIP244 WASM verification requires Node 18 or newer' >&2
+            exit 1
+          fi
+
+          timeout --kill-after=15s 5m rustup toolchain install 1.79.0 --profile minimal --no-self-update
+          cli_rustc="$(rustup run 1.79.0 rustc --version)"
+          if [[ "$cli_rustc" != 'rustc 1.79.0 ('* ]]; then
+            echo 'ZIP244 WASM CLI installation requires Rust 1.79.0' >&2
+            exit 1
+          fi
+          CARGO_TARGET_DIR="$run_dir/cli-target" timeout --kill-after=15s 10m \
+            cargo +1.79.0 install --registry crates-io --locked --version '=0.2.92' --bin wasm-bindgen \
+            --root "$run_dir/cli" wasm-bindgen-cli
+          wasm_bindgen="$run_dir/cli/bin/wasm-bindgen"
+          if [[ "$("$wasm_bindgen" --version)" != 'wasm-bindgen 0.2.92' ]]; then
+            echo 'ZIP244 WASM verification requires exactly wasm-bindgen 0.2.92' >&2
+            exit 1
+          fi
+
+          target=wasm32-unknown-unknown
+          installed="$(rustup target list --installed --toolchain stable)"
+          if ! grep -Fxq "$target" <<< "$installed"; then
+            timeout --kill-after=15s 5m rustup target add --toolchain stable "$target"
+          fi
+          timeout --kill-after=15s 10m cargo +stable build --locked --release \
+            --manifest-path Cargo.toml --target "$target" --target-dir "$run_dir/target"
+          timeout --kill-after=5s 30s "$wasm_bindgen" --target nodejs --out-dir "$run_dir/glue" \
+            "$run_dir/target/$target/release/zip244_wasm_verify.wasm"
+          if ! timeout --kill-after=5s 30s node verify.cjs "$run_dir/glue/zip244_wasm_verify.js" \
+            > "$run_dir/stdout" 2> "$run_dir/stderr"; then
+            echo 'ZIP244 generated WASM check failed' >&2
+            exit 1
+          fi
+          cat > "$run_dir/expected" <<'EXPECTED'
+          ZIP244 generated WASM matched transparent and Orchard digest bytes
+          ZIP244 generated WASM preserved offset inputs and returned independent buffers
+          ZIP244 generated WASM reported expected wire errors
+          EXPECTED
+          if [[ -s "$run_dir/stderr" ]] || ! cmp -s -- "$run_dir/stdout" "$run_dir/expected"; then
+            echo 'Unexpected ZIP244 generated WASM result markers' >&2
+            exit 1
+          fi
+          cat -- "$run_dir/stdout"

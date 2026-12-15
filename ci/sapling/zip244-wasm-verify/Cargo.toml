@@ -1,0 +1,15 @@
+[package]
+name = "zip244-wasm-verify"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bu-core = { path = "../crates/bu-core", default-features = false, features = ["alloc", "blake2b"] }
+bu-curves = { path = "../crates/bu-curves", default-features = false, features = ["alloc"] }
+wasm-bindgen = { version = "=0.2.92", default-features = false, features = ["std"] }
