@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[workspace]
+
 [dependencies]
 bu-core = { path = "../crates/bu-core", default-features = false, features = ["alloc", "blake2b"] }
 bu-curves = { path = "../crates/bu-curves", default-features = false, features = ["alloc"] }
