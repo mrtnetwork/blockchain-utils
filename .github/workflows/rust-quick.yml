@@ -1,0 +1,101 @@
+name: Rust Quick Checks
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  rust-quick:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev' && contains(github.event.head_commit.message, '[test-rust-quick]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check the isolated Aleo projection
+        working-directory: ci/aleo
+        shell: bash
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/rust-quick.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          export CARGO_TARGET_DIR="$scratch/target"
+          target=x86_64-unknown-linux-gnu
+
+          timeout --kill-after=5s 90s cargo +stable metadata --offline --locked \
+            --manifest-path Cargo.toml --format-version 1 --filter-platform "$target" \
+            > "$scratch/metadata.json"
+          python3 -I - "$scratch/metadata.json" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as metadata_file:
+              metadata = json.load(metadata_file)
+          packages = {package["id"]: package for package in metadata["packages"]}
+          nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
+          expected = {
+              "bu-core": set(),
+              "bu-curves": {"bu-core"},
+              "bu-exec": {"bu-core", "bu-curves", "bu-varuna"},
+              "bu-varuna": {"bu-core", "bu-curves"},
+          }
+          crates = Path.cwd().resolve() / "crates"
+          roots = [
+              package_id for package_id in metadata["workspace_members"]
+              if packages[package_id]["name"] == "bu-exec"
+          ]
+          if len(roots) != 1:
+              sys.exit("Expected one bu-exec workspace package")
+
+          visited = set()
+          actual = {}
+          pending = roots
+          while pending:
+              package_id = pending.pop()
+              if package_id in visited:
+                  continue
+              visited.add(package_id)
+              package = packages[package_id]
+              name = package["name"]
+              if (
+                  name not in expected or name in actual
+                  or package["version"] != "0.1.0" or package["source"] is not None
+                  or Path(package["manifest_path"]) != crates / name / "Cargo.toml"
+              ):
+                  sys.exit("Unexpected package in the bu-exec normal/build graph")
+
+              dependencies = {
+                  dep["pkg"] for dep in nodes[package_id]["deps"]
+                  if any(kind["kind"] in (None, "build") for kind in dep["dep_kinds"])
+              }
+              actual[name] = {packages[dep]["name"] for dep in dependencies}
+              pending.extend(dependencies)
+
+          if actual != expected:
+              sys.exit("Unexpected dependency edges in the bu-exec normal/build graph")
+          PY
+          echo 'Verified the native bu-exec graph with four local packages and zero registry packages'
+
+          test_case=hash::blake2s::tests::rfc7693_selftest
+          timeout --kill-after=5s 90s cargo +stable test --offline --locked \
+            --manifest-path Cargo.toml -p bu-core --lib --target "$target" \
+            -- --exact "$test_case" --test-threads=1 > "$scratch/blake2s.log"
+          if [[ $(grep -Fxc 'running 1 test' "$scratch/blake2s.log" || true) != 1 ||
+                $(grep -Fxc "test $test_case ... ok" "$scratch/blake2s.log" || true) != 1 ||
+                $(grep -Ec '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$scratch/blake2s.log" || true) != 1 ]]; then
+            echo 'The exact RFC 7693 BLAKE2s self-test did not report one pass and zero ignored tests' >&2
+            exit 1
+          fi
+          echo 'Passed the exact RFC 7693 BLAKE2s self-test'
+
+          timeout --kill-after=5s 90s cargo +stable check --offline --locked \
+            --manifest-path Cargo.toml -p bu-exec --lib --target "$target" \
+            --no-default-features --features alloc
+          echo 'Checked the bu-exec alloc feature selector'
