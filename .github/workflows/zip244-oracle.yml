@@ -55,12 +55,12 @@ jobs:
                 break
               fi
             done
-            fail "ZIP244 pinned dependency fetch failed ($reason)"
+            fail "ZIP244 pinned dependency fetch failed ($reason, exit status $status)"
           }
 
           run_dir="$(mktemp -d "$RUNNER_TEMP/zip244-oracle.XXXXXXXX")"
           trap 'rm -rf -- "$run_dir"' EXIT
-          export CARGO_HOME="$run_dir/cargo"
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
           export CARGO_TARGET_DIR="$run_dir/target"
           export CARGO_INCREMENTAL=0
           export CARGO_PROFILE_DEV_DEBUG=0
@@ -97,7 +97,14 @@ jobs:
           ' "$run_dir/metadata.json" 2> "$run_dir/metadata-filter.log")"; then
             fail 'ZIP244 pinned reference package mismatch'
           fi
-          if [[ "$reference_manifest" != "$CARGO_HOME"/registry/src/*/zcash_primitives-0.31.0/Cargo.toml ]]; then
+          if ! registry_root="$(realpath -e -- "$cargo_home/registry/src" 2>/dev/null)" ||
+            ! reference_manifest="$(realpath -e -- "$reference_manifest" 2>/dev/null)"; then
+            fail 'ZIP244 pinned reference source path mismatch'
+          fi
+          reference_relative="${reference_manifest#"$registry_root"/}"
+          reference_index="${reference_relative%%/*}"
+          if [[ -z "$reference_index" ||
+            "$reference_manifest" != "$registry_root/$reference_index/zcash_primitives-0.31.0/Cargo.toml" ]]; then
             fail 'ZIP244 pinned reference source path mismatch'
           fi
           fixture="$(dirname -- "$reference_manifest")/src/transaction/tests/data.rs"
