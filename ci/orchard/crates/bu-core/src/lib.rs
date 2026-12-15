@@ -11,6 +11,8 @@ extern crate alloc;
 
 pub mod ct;
 pub mod error;
+#[cfg(feature = "orchard-bundle-oracle")]
+pub mod hash;
 pub mod multicore;
 
 pub use error::{Error, Result};

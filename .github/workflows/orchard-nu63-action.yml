@@ -15,7 +15,8 @@ jobs:
           || contains(github.event.head_commit.message, '[test-orchard-nu63-c-result]')
           || contains(github.event.head_commit.message, '[test-orchard-nu63-cross-address]')
           || contains(github.event.head_commit.message, '[test-orchard-nu63-two-action]')
-          || contains(github.event.head_commit.message, '[test-orchard-nu63-two-action-transports]') }}
+          || contains(github.event.head_commit.message, '[test-orchard-nu63-two-action-transports]')
+          || contains(github.event.head_commit.message, '[test-orchard-nu63-authorized-bundle]') }}
     env:
       ORCHARD_NU63_ACTION_MODE: >-
         ${{ contains(github.event.head_commit.message, '[test-orchard-nu63-c-result]')
@@ -30,6 +31,8 @@ jobs:
                 && 'two-action-native')
             || (contains(github.event.head_commit.message, '[test-orchard-nu63-two-action-transports]')
                 && 'two-action-transports')
+            || (contains(github.event.head_commit.message, '[test-orchard-nu63-authorized-bundle]')
+                && 'authorized-bundle')
             || 'official' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -49,6 +52,7 @@ jobs:
             cross-address-native) features=(--features cross-address-native) ;;
             two-action-native) features=(--features two-action-native) ;;
             two-action-transports) features=(--features two-action-transports) ;;
+            authorized-bundle) features=(--features authorized-bundle) ;;
             *) echo 'Invalid Orchard NU6.3 Action mode' >&2; exit 1 ;;
           esac
           run_dir="$(mktemp -d "$RUNNER_TEMP/orchard-nu63-action.XXXXXXXX")"
@@ -68,7 +72,15 @@ jobs:
             exit 1
           fi
           expected="$run_dir/expected"
-          if [[ "$ORCHARD_NU63_ACTION_MODE" == two-action-transports ]]; then
+          if [[ "$ORCHARD_NU63_ACTION_MODE" == authorized-bundle ]]; then
+            cat > "$expected" <<'EXPECTED'
+          Matched two ordered Orchard V3 Action statements at one shared checked anchor
+          Recovered both Orchard V2 outputs with the incoming and outgoing viewing keys
+          Checked V6-format Orchard bundle effects order and encrypted memo binding
+          Verified the 7,264-byte Orchard V3 bundle proof and ordered RedPallas authorizations with both verifiers
+          Rejected an altered fixture authorization message and swapped spend signatures
+          EXPECTED
+          elif [[ "$ORCHARD_NU63_ACTION_MODE" == two-action-transports ]]; then
             cat > "$expected" <<'EXPECTED'
           Matched two ordered Orchard NU6.3 restricted Action statements at one independently checked anchor
           Matched 3,432 witness bytes to 640 canonical statement bytes and checked batch framing

@@ -1,24 +1,36 @@
-use super::{coordinates, native_prove, note, REFERENCE_VERSION, WIRE_VERSION};
+#[cfg(all(feature = "authorized-bundle", not(feature = "native-prove")))]
+pub(super) mod authorized_bundle;
+#[cfg(all(feature = "authorized-bundle", not(feature = "native-prove")))]
+mod product_redpallas;
+
+#[cfg(feature = "native-prove")]
+use super::native_prove;
+use super::{coordinates, note, REFERENCE_VERSION, WIRE_VERSION};
 
 use anyhow::{anyhow, ensure, Context, Result};
+use bu_halo2::orchard_halo2::{bridge, field::PallasFp, orchard::circuit::OrchardProtocolVersion};
+#[cfg(feature = "native-prove")]
 use bu_halo2::orchard_halo2::{
-    bridge,
-    error::OrchardError,
-    field::PallasFp,
-    orchard::{circuit::OrchardProtocolVersion, verifier::OrchardBatchVerifyProofInputs},
+    error::OrchardError, orchard::verifier::OrchardBatchVerifyProofInputs,
 };
 use group::ff::PrimeField;
+#[cfg(feature = "native-prove")]
 use halo2_proofs::plonk::Error as ReferenceProofError;
 use incrementalmerkletree::{frontier::Frontier, Hashable};
 use orchard::{
     builder::SpendInfo,
-    bundle::{BundleVersion, Flags},
-    circuit::{Circuit, Instance, ProvingKey},
-    keys::{FullViewingKey, Scope, SpendValidatingKey, SpendingKey},
+    bundle::Flags,
+    circuit::{Circuit, Instance, ProvingKey, VerifyingKey},
+    keys::{FullViewingKey, SpendValidatingKey},
     note::{ExtractedNoteCommitment, Rho},
     tree::{MerkleHashOrchard, MerklePath},
     value::{ValueCommitTrapdoor, ValueCommitment},
     Address, Anchor, Note, Proof,
+};
+#[cfg(feature = "native-prove")]
+use orchard::{
+    bundle::BundleVersion,
+    keys::{Scope, SpendingKey},
 };
 use pasta_curves::pallas;
 use rand::{rngs::Xoshiro256PlusPlus, SeedableRng};
@@ -181,6 +193,45 @@ fn product_columns(
     Ok(columns)
 }
 
+fn circuits(
+    fixtures: &[ActionFixture; ACTIONS],
+    fvk: &FullViewingKey,
+    paths: &[MerklePath; ACTIONS],
+) -> Result<[Circuit; ACTIONS]> {
+    let circuit = |i: usize| {
+        let action = &fixtures[i];
+        let spend = SpendInfo::new(fvk.clone(), action.spent, paths[i].clone())
+            .context("invalid typed batch spend")?;
+        Circuit::from_action_context(
+            spend,
+            action.output,
+            action.alpha,
+            action.rcv.clone(),
+            REFERENCE_VERSION,
+        )
+        .context("invalid typed batch action")
+    };
+    Ok([circuit(0)?, circuit(1)?])
+}
+
+fn reference_proof(
+    circuits: &[Circuit; ACTIONS],
+    instances: &[Instance; ACTIONS],
+) -> Result<(Proof, VerifyingKey)> {
+    let reference_key = ProvingKey::build(REFERENCE_VERSION);
+    let reference_proof = Proof::create(
+        &reference_key,
+        circuits,
+        instances,
+        Xoshiro256PlusPlus::from_seed([0x79; 32]),
+    )
+    .context("official batch proof creation failed")?;
+    let reference_verifier = reference_key.verifying_key();
+    drop(reference_key);
+    Ok((reference_proof, reference_verifier))
+}
+
+#[cfg(feature = "native-prove")]
 pub(super) fn run() -> Result<()> {
     // All inputs, including both proof RNG seeds, are for this synthetic
     // post-NU6.3 Action circuit fixture. No bundle is constructed.
@@ -278,20 +329,7 @@ pub(super) fn run() -> Result<()> {
         "batch parser accepted a different flag in the second statement"
     );
 
-    let circuit = |i: usize| {
-        let action = &fixtures[i];
-        let spend = SpendInfo::new(fvk.clone(), action.spent, paths[i].clone())
-            .context("invalid typed batch spend")?;
-        Circuit::from_action_context(
-            spend,
-            action.output,
-            action.alpha,
-            action.rcv.clone(),
-            REFERENCE_VERSION,
-        )
-        .context("invalid typed batch action")
-    };
-    let circuits = [circuit(0)?, circuit(1)?];
+    let circuits = circuits(&fixtures, &fvk, &paths)?;
 
     #[cfg(not(feature = "two-action-transports"))]
     let (product_proofs, native_verifier) = {
@@ -333,16 +371,7 @@ pub(super) fn run() -> Result<()> {
         (vec![native_proof], native_verifier)
     };
 
-    let reference_key = ProvingKey::build(REFERENCE_VERSION);
-    let reference_proof = Proof::create(
-        &reference_key,
-        &circuits,
-        &reference_instances,
-        Xoshiro256PlusPlus::from_seed([0x79; 32]),
-    )
-    .context("official batch proof creation failed")?;
-    let reference_verifier = reference_key.verifying_key();
-    drop(reference_key);
+    let (reference_proof, reference_verifier) = reference_proof(&circuits, &reference_instances)?;
 
     #[cfg(feature = "two-action-transports")]
     let (product_proofs, native_verifier) = {

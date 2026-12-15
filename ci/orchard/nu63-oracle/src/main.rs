@@ -1,7 +1,11 @@
 #[cfg(feature = "native-prove")]
 mod native_prove;
 #[cfg(all(
-    any(feature = "two-action-native", feature = "two-action-transports"),
+    any(
+        feature = "two-action-native",
+        feature = "two-action-transports",
+        feature = "authorized-bundle"
+    ),
     not(any(feature = "native-c-prove", feature = "cross-address-native"))
 ))]
 mod two_action;
@@ -144,6 +148,10 @@ fn main() -> Result<()> {
     ))]
     if cfg!(any(feature = "two-action-native", feature = "two-action-transports")) {
         return two_action::run();
+    }
+    #[cfg(all(feature = "authorized-bundle", not(feature = "native-prove")))]
+    if cfg!(feature = "authorized-bundle") {
+        return two_action::authorized_bundle::run();
     }
 
     // These fixed inputs and RNG seed are for this synthetic Action.

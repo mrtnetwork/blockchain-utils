@@ -8,6 +8,8 @@ publish = false
 
 [dependencies]
 anyhow = "=1.0.105"
+bu-core = { path = "../crates/bu-core", default-features = false, features = ["orchard-bundle-oracle"], optional = true }
+bu-curves = { path = "../crates/bu-curves", default-features = false, features = ["alloc"], optional = true }
 bu-halo2 = { path = "../crates/bu-halo2" }
 group = "=0.14.0"
 halo2_proofs = { version = "=0.4.1", default-features = false }
@@ -17,6 +19,8 @@ pasta_curves = "=0.6.1"
 rand = { version = "=0.10.5", default-features = false }
 
 halo2_poseidon = { version = "=0.2.0", optional = true }
+nonempty = { version = "=0.11.0", optional = true }
+zcash_note_encryption = { version = "=0.5.1", optional = true }
 sinsemilla = { version = "=0.2.0", optional = true }
 zcash_spec = { version = "=0.2.1", optional = true }
 
@@ -31,3 +35,10 @@ native-c-prove = ["native-prove"]
 cross-address-native = ["native-prove"]
 two-action-native = ["native-prove"]
 two-action-transports = ["native-prove"]
+authorized-bundle = [
+    "dep:bu-core",
+    "dep:bu-curves",
+    "dep:nonempty",
+    "dep:zcash_note_encryption",
+    "rand/chacha",
+]
