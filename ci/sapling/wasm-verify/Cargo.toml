@@ -16,6 +16,7 @@ bu-curves = { path = "../crates/bu-curves", default-features = false, optional =
 bu-groth16 = { path = "../crates/bu-groth16", default-features = false }
 bu-zcash = { path = "../crates/bu-zcash", default-features = false }
 wasm-bindgen = { version = "=0.2.92", optional = true, default-features = false }
+sapling-streaming-vk = { path = "../streaming-vk", default-features = false, optional = true }
 
 [features]
 default = []
@@ -24,3 +25,4 @@ groth16-prover = ["bu-groth16/groth16-prover", "bu-zcash/groth16-prover"]
 zcash-sapling = ["groth16-prover", "bu-zcash/zcash-sapling"]
 published-setter = ["bu-zcash/published-sapling-loader"]
 output-prove = ["published-setter", "dep:bu-core", "dep:bu-curves", "bu-zcash/native-prove-abi"]
+published-lean = ["dep:sapling-streaming-vk"]

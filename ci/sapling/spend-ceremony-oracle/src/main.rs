@@ -258,7 +258,10 @@ fn main() -> Result<()> {
         &product_wire,
         &public.map(|field| field.to_bytes()),
     )?;
-    #[cfg(all(feature = "published-bridges", not(feature = "wasm-prove-spend")))]
+    #[cfg(all(
+        feature = "published-bridges",
+        not(any(feature = "published-lean", feature = "wasm-prove-spend"))
+    ))]
     {
         let public_le = public.map(|field| field.to_bytes());
         sapling_native_verify::verify_published_spend(
@@ -268,6 +271,12 @@ fn main() -> Result<()> {
             &public_le,
         )?;
         wasm_verify::verify_published(&loaded.bytes, &official_wire, &product_wire, &public_le)?;
+    }
+    #[cfg(all(feature = "published-lean", not(feature = "wasm-prove-spend")))]
+    {
+        let inputs = &public.map(|field| field.to_bytes());
+        sapling_native_verify::published_lean::verify(&loaded.bytes, &official_wire, &product_wire, inputs)?;
+        wasm_verify::verify_published_lean(&loaded.bytes, &official_wire, &product_wire, inputs)?;
     }
     #[cfg(all(feature = "native-prove", not(feature = "wasm-prove-spend")))]
     println!("Created a 192-byte Sapling Spend proof through native C ABI and cross-verified it with 224 public input bytes");

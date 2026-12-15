@@ -11,6 +11,7 @@ anyhow = "=1.0.105"
 bu-curves = { path = "../crates/bu-curves", default-features = false }
 bu-groth16 = { path = "../crates/bu-groth16", default-features = false }
 bu-zcash = { path = "../crates/bu-zcash", default-features = false }
+sapling-streaming-vk = { path = "../streaming-vk", default-features = false, optional = true }
 
 [features]
 default = []
@@ -20,3 +21,4 @@ zcash-sapling = ["groth16-prover", "bu-zcash/zcash-sapling"]
 output-prove = ["dep:bu-core", "bu-zcash/native-prove-abi"]
 spend-prove = ["dep:bu-core", "bu-zcash/native-prove-abi"]
 published-setter = ["bu-zcash/published-sapling-loader"]
+published-lean = ["dep:sapling-streaming-vk"]

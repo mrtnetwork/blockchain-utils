@@ -86,7 +86,60 @@ function checkPublishedSetter(wasm, circuit) {
     throwsMessage(() => wasm.saplingSetPublishedParams(circuit.kind, truncated), 'bad params');
 }
 
-function verifyCeremony(wasm, published) {
+function checkPublishedLeanSetter(wasm, circuit) {
+    assert.equal(typeof wasm.SaplingVerifyingKey, 'function');
+    assert.equal(typeof wasm.SaplingVerifyingKey.prototype.free, 'function');
+    assert.equal(typeof wasm.saplingSetPublishedVerifyingKey, 'function');
+    assert.equal(typeof wasm.saplingVerifyWithKey, 'function');
+    const truncated = Uint8Array.of(0);
+    throwsMessage(() => wasm.saplingSetPublishedVerifyingKey(256, truncated), 'bad kind');
+    throwsMessage(() => wasm.saplingSetPublishedVerifyingKey(circuit.kind, truncated), 'bad params');
+}
+
+function verifyLeanCeremony(wasm, circuit, other, params, official, product, inputs) {
+    checkPublishedLeanSetter(wasm, circuit);
+    throwsMessage(() => wasm.saplingSetPublishedVerifyingKey(other.kind, params), 'bad params');
+    // Preserve the exact file length and VK prefix while testing the digest over the suffix.
+    params[params.length - 1] ^= 1;
+    try {
+        throwsMessage(() => wasm.saplingSetPublishedVerifyingKey(circuit.kind, params), 'bad params');
+    } finally {
+        params[params.length - 1] ^= 1;
+    }
+    const key = wasm.saplingSetPublishedVerifyingKey(circuit.kind, params);
+    const verify = (proof, publicInputs) => wasm.saplingVerifyWithKey(key, proof, publicInputs);
+    try {
+        assert.ok(key instanceof wasm.SaplingVerifyingKey);
+        assert.throws(() => wasm.saplingVerifyWithKey(0, official, inputs));
+        const changed = Buffer.from(inputs);
+        const original = inputs.subarray(CHANGED_FIELD, CHANGED_FIELD + FIELD_BYTES);
+        changed.fill(0, CHANGED_FIELD, CHANGED_FIELD + FIELD_BYTES);
+        if (original.every((byte) => byte === 0)) {
+            changed[CHANGED_FIELD] = 1;
+        }
+        const noncanonical = Buffer.from(inputs);
+        FR_MODULUS_LE.copy(noncanonical, CHANGED_FIELD);
+        for (const proof of [official, product]) {
+            assert.equal(verify(proof, inputs), true);
+            assert.equal(verify(proof, changed), false);
+            throwsMessage(() => verify(proof, noncanonical), 'bad inputs');
+        }
+        const malformedProof = Buffer.from(official);
+        malformedProof[0] &= 0x1f;
+        assert.equal(verify(malformedProof, inputs), false);
+        throwsMessage(() => verify(official.subarray(1), inputs), 'bad proof length');
+        throwsMessage(() => verify(official, Buffer.alloc(other.fields * FIELD_BYTES)),
+            'bad inputs length');
+    } finally {
+        key.free();
+    }
+    assert.throws(() => verify(official, inputs));
+    console.log(
+        `Verified Sapling ${circuit.name} published verifying key, both proofs and owner lifecycle through generated WASM`,
+    );
+}
+
+function verifyCeremony(wasm, mode) {
     const header = readExactly(5);
     assert.ok(header.subarray(0, 4).equals(Buffer.from('SAV1')), 'bad verifier frame version');
     assert.ok(header[4] === SPEND.kind || header[4] === OUTPUT.kind, 'unknown circuit kind');
@@ -99,8 +152,13 @@ function verifyCeremony(wasm, published) {
     const product = publicWire.subarray(PROOF_BYTES, 2 * PROOF_BYTES);
     const inputs = publicWire.subarray(2 * PROOF_BYTES);
     assert.ok(!official.equals(product), 'ceremony requires distinct proof producers');
+    if (mode === '--published-lean') {
+        verifyLeanCeremony(wasm, circuit, other, params, official, product, inputs);
+        return;
+    }
     assertAbsent(wasm, 0, circuit.kind, official, inputs);
 
+    const published = mode === '--published';
     if (published) {
         checkPublishedSetter(wasm, circuit);
     }
@@ -148,13 +206,19 @@ function smoke(wasm, published) {
 try {
     const [modulePath, mode, ...extra] = process.argv.slice(2);
     assert.ok(modulePath && extra.length === 0
-        && [undefined, '--smoke', '--published', '--smoke-published'].includes(mode),
-        'supply the generated Node module and optionally --smoke, --published or --smoke-published');
+        && [undefined, '--smoke', '--published', '--smoke-published', '--published-lean',
+            '--smoke-published-lean'].includes(mode),
+        'supply the generated Node module and an optional Sapling verification mode');
     const wasm = require(path.resolve(modulePath));
     if (mode === '--smoke' || mode === '--smoke-published') {
         smoke(wasm, mode === '--smoke-published');
+    } else if (mode === '--smoke-published-lean') {
+        for (const circuit of [SPEND, OUTPUT]) {
+            checkPublishedLeanSetter(wasm, circuit);
+        }
+        console.log('Verified Sapling WASM generated verification-only exports and loader guards');
     } else {
-        verifyCeremony(wasm, mode === '--published');
+        verifyCeremony(wasm, mode);
     }
 } catch (error) {
     console.error(String(error));

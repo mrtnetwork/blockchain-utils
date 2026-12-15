@@ -18,17 +18,36 @@ pub(crate) fn verify<const N: usize>(
     product: &[u8; PROOF_BYTES],
     public: &[[u8; FIELD_BYTES]; N],
 ) -> Result<()> {
-    verify_with_setter(parameters, official, product, public, false)
+    verify_with_setter(parameters, official, product, public, Mode::Legacy)
 }
 
-#[cfg(feature = "published-bridges")]
+#[cfg(all(feature = "published-bridges", not(feature = "published-lean")))]
 pub(crate) fn verify_published<const N: usize>(
     parameters: &[u8],
     official: &[u8; PROOF_BYTES],
     product: &[u8; PROOF_BYTES],
     public: &[[u8; FIELD_BYTES]; N],
 ) -> Result<()> {
-    verify_with_setter(parameters, official, product, public, true)
+    verify_with_setter(parameters, official, product, public, Mode::Published)
+}
+
+#[cfg(feature = "published-lean")]
+pub(crate) fn verify_published_lean<const N: usize>(
+    parameters: &[u8],
+    official: &[u8; PROOF_BYTES],
+    product: &[u8; PROOF_BYTES],
+    public: &[[u8; FIELD_BYTES]; N],
+) -> Result<()> {
+    verify_with_setter(parameters, official, product, public, Mode::PublishedLean)
+}
+
+enum Mode {
+    #[cfg(any(all(feature = "wasm-verify", not(feature = "published-bridges")), test))]
+    Legacy,
+    #[cfg(all(feature = "published-bridges", not(feature = "published-lean")))]
+    Published,
+    #[cfg(feature = "published-lean")]
+    PublishedLean,
 }
 
 fn verify_with_setter<const N: usize>(
@@ -36,7 +55,7 @@ fn verify_with_setter<const N: usize>(
     official: &[u8; PROOF_BYTES],
     product: &[u8; PROOF_BYTES],
     public: &[[u8; FIELD_BYTES]; N],
-    published: bool,
+    mode: Mode,
 ) -> Result<()> {
     let (parameter_bytes, header, circuit) = match N {
         5 => (OUTPUT_PARAMETER_BYTES, b"SAV1\x01", "Output"),
@@ -55,13 +74,21 @@ fn verify_with_setter<const N: usize>(
         ));
     }
     let mut command = process::node_command("verify.cjs")?;
-    let description = if published {
-        command.arg("--published");
-        "published parameters and both proofs"
-    } else {
-        "ceremony proof bytes"
+    let description = match mode {
+        #[cfg(any(all(feature = "wasm-verify", not(feature = "published-bridges")), test))]
+        Mode::Legacy => "ceremony proof bytes through WASM",
+        #[cfg(all(feature = "published-bridges", not(feature = "published-lean")))]
+        Mode::Published => {
+            command.arg("--published");
+            "published parameters and both proofs through WASM"
+        }
+        #[cfg(feature = "published-lean")]
+        Mode::PublishedLean => {
+            command.arg("--published-lean");
+            "published verifying key, both proofs and owner lifecycle through generated WASM"
+        }
     };
-    let marker = format!("Verified Sapling {circuit} {description} through WASM");
+    let marker = format!("Verified Sapling {circuit} {description}");
     relay(
         &mut command,
         &[header, parameters, official, product, public.as_flattened()],

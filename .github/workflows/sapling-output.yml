@@ -16,15 +16,17 @@ jobs:
           || contains(github.event.head_commit.message, '[test-sapling-native-prove-output]')
           || contains(github.event.head_commit.message, '[test-sapling-published-loader]')
           || contains(github.event.head_commit.message, '[test-sapling-published-bridges]')
+          || contains(github.event.head_commit.message, '[test-sapling-published-lean]')
           || contains(github.event.head_commit.message, '[test-sapling-wasm-prove-output]') }}
     env:
       SAPLING_VERIFY_MODE: >-
         ${{ contains(github.event.head_commit.message, '[test-sapling-wasm-prove-output]') && 'wasm-prove-output'
-            || (contains(github.event.head_commit.message, '[test-sapling-published-bridges]') && 'published-bridges'
-                || (contains(github.event.head_commit.message, '[test-sapling-published-loader]') && 'published-loader'
-                    || (contains(github.event.head_commit.message, '[test-sapling-native-prove-output]') && 'native-prove'
-                        || (contains(github.event.head_commit.message, '[test-sapling-wasm-verify]') && 'wasm'
-                            || (contains(github.event.head_commit.message, '[test-sapling-native-verify]') && 'native' || 'ceremony'))))) }}
+            || (contains(github.event.head_commit.message, '[test-sapling-published-lean]') && 'published-lean'
+                || (contains(github.event.head_commit.message, '[test-sapling-published-bridges]') && 'published-bridges'
+                    || (contains(github.event.head_commit.message, '[test-sapling-published-loader]') && 'published-loader'
+                        || (contains(github.event.head_commit.message, '[test-sapling-native-prove-output]') && 'native-prove'
+                            || (contains(github.event.head_commit.message, '[test-sapling-wasm-verify]') && 'wasm'
+                                || (contains(github.event.head_commit.message, '[test-sapling-native-verify]') && 'native' || 'ceremony')))))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -43,6 +45,7 @@ jobs:
             native-prove) features=(--features native-prove) ;;
             published-loader) features=(--features published-loader) ;;
             published-bridges) features=(--features published-bridges) ;;
+            published-lean) features=(--features published-lean) ;;
             wasm-prove-output) features=(--features wasm-prove-output) ;;
             *) echo 'Invalid Sapling verification mode' >&2; exit 1 ;;
           esac
@@ -52,10 +55,12 @@ jobs:
           expected="$run_dir/expected"
           trap 'rm -rf -- "$run_dir"' EXIT
           if [[ "$SAPLING_VERIFY_MODE" == wasm || "$SAPLING_VERIFY_MODE" == published-bridges ||
-                "$SAPLING_VERIFY_MODE" == wasm-prove-output ]]; then
+                "$SAPLING_VERIFY_MODE" == published-lean || "$SAPLING_VERIFY_MODE" == wasm-prove-output ]]; then
             wasm_options=()
             if [[ "$SAPLING_VERIFY_MODE" == published-bridges ]]; then
               wasm_options=(--published)
+            elif [[ "$SAPLING_VERIFY_MODE" == published-lean ]]; then
+              wasm_options=(--published-lean)
             elif [[ "$SAPLING_VERIFY_MODE" == wasm-prove-output ]]; then
               wasm_options=(--prove-output)
             fi
@@ -93,6 +98,9 @@ jobs:
           elif [[ "$SAPLING_VERIFY_MODE" == published-bridges ]]; then
             printf '%s\n' 'Verified Sapling Output published parameters and both proofs through native C ABI' \
               'Verified Sapling Output published parameters and both proofs through WASM' >> "$expected"
+          elif [[ "$SAPLING_VERIFY_MODE" == published-lean ]]; then
+            printf '%s\n' 'Verified Sapling Output published verifying key and both proofs through native C ABI' \
+              'Verified Sapling Output published verifying key, both proofs and owner lifecycle through generated WASM' >> "$expected"
           elif [[ "$SAPLING_VERIFY_MODE" == wasm-prove-output ]]; then
             printf '%s\n' 'Created a 192-byte Sapling Output proof through WASM and cross-verified it with 160 public input bytes' >> "$expected"
           fi

@@ -362,7 +362,10 @@ fn main() -> Result<()> {
         not(any(feature = "published-bridges", feature = "wasm-prove-output"))
     ))]
     wasm_verify::verify(&parameters, &official_wire, &native_wire, &public_le)?;
-    #[cfg(all(feature = "published-bridges", not(feature = "wasm-prove-output")))]
+    #[cfg(all(
+        feature = "published-bridges",
+        not(any(feature = "published-lean", feature = "wasm-prove-output"))
+    ))]
     {
         sapling_native_verify::verify_published_output(
             &parameters,
@@ -371,6 +374,12 @@ fn main() -> Result<()> {
             &public_le,
         )?;
         wasm_verify::verify_published(&parameters, &official_wire, &native_wire, &public_le)?;
+    }
+    #[cfg(all(feature = "published-lean", not(feature = "wasm-prove-output")))]
+    {
+        let inputs = &public_le;
+        sapling_native_verify::published_lean::verify(&parameters, &official_wire, &native_wire, inputs)?;
+        wasm_verify::verify_published_lean(&parameters, &official_wire, &native_wire, inputs)?;
     }
     #[cfg(all(feature = "native-prove", not(feature = "wasm-prove-output")))]
     println!("Created a 192-byte Sapling Output proof through native C ABI and cross-verified it with 160 public input bytes");

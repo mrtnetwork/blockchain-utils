@@ -628,6 +628,7 @@ dependencies = [
  "bu-curves",
  "bu-groth16",
  "bu-zcash",
+ "sapling-streaming-vk",
 ]
 
 [[package]]
@@ -648,6 +649,15 @@ dependencies = [
  "jubjub",
  "sapling-crypto",
  "sapling-native-verify",
+]
+
+[[package]]
+name = "sapling-streaming-vk"
+version = "0.1.0"
+dependencies = [
+ "bu-core",
+ "bu-curves",
+ "bu-groth16",
 ]
 
 [[package]]

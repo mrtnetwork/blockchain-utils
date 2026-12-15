@@ -442,3 +442,9 @@ pub use output::prove_output;
 mod spend;
 #[cfg(feature = "spend-prove")]
 pub use spend::prove_spend;
+
+#[cfg(feature = "published-lean")]
+#[path = "../../lean_verifying_key.rs"]
+mod sapling_verifying_key;
+#[cfg(feature = "published-lean")]
+pub mod published_lean;
