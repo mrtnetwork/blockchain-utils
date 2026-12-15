@@ -1,7 +1,7 @@
 //! A minimal register interpreter for function bodies. It executes `async`,
 //! `assert.eq`/`assert.neq`, `is.eq`/`is.neq`, field `add`, `sub`, `mul`, `div`,
-//! `square`, `neg`, `double`, and `inv`. Group registers support `add` and
-//! `sub`. `U64` supports checked `add`, `sub`, and
+//! `square`, `neg`, `double`, and `inv`. Group registers support `add`, `sub`,
+//! `neg`, and `double`. `U64` supports checked `add`, `sub`, and
 //! `mul` and wrapped `add.w` and `sub.w`. `ternary` accepts field, Boolean,
 //! `U64`, or address alternatives. For `async`, a
 //! [`CFuture`] is built from the current program id, the instruction's function
@@ -241,7 +241,7 @@ fn execute_arithmetic(
     }
 }
 
-fn execute_field_operation(
+fn execute_field_or_group_operation(
     b: &mut Builder,
     regs: &[Option<CValue>],
     instr: &Instruction,
@@ -258,6 +258,13 @@ fn execute_field_operation(
     let other = other
         .map(|operand| resolve_operand(regs, operand, caller, signer))
         .transpose()?;
+    if let ResolvedOperand::Register(CValue::Group(group)) = &a {
+        return match opcode {
+            "neg" => Ok(CValue::Group(group.neg())),
+            "double" => Ok(CValue::Group(group.double(b)?)),
+            _ => Err(ExecError::Unsupported),
+        };
+    }
     if a.plaintext_type() != Some("field")
         || other
             .as_ref()
@@ -585,7 +592,7 @@ pub fn execute_function_body(
             }
             "div" | "square" | "neg" | "double" | "inv" => {
                 check_destination(instr, next)?;
-                execute_field_operation(b, regs, instr, caller, signer)?
+                execute_field_or_group_operation(b, regs, instr, caller, signer)?
             }
             "ternary" => {
                 check_destination(instr, next)?;
