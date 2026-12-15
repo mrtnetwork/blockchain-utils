@@ -20,6 +20,7 @@ use super::{
 };
 
 pub(crate) mod native;
+pub(crate) mod wasm;
 
 const SEED: u64 = 110;
 const UPGRADE: &str = "upgrade";

@@ -28,7 +28,13 @@ fn main() -> Result<()> {
         (None, None) => {}
         (Some("upgrade"), None) => return reference::upgrade::run(),
         (Some("upgrade-native-c"), None) => return reference::upgrade::native::run(),
-        _ => anyhow::bail!("expected no arguments, upgrade or upgrade-native-c"),
+        (Some("upgrade-wasm-material"), Some(path)) if arguments.next().is_none() => {
+            return reference::upgrade::wasm::material(path.as_ref());
+        }
+        (Some("upgrade-wasm-verify"), Some(path)) if arguments.next().is_none() => {
+            return reference::upgrade::wasm::verify(path.as_ref());
+        }
+        _ => anyhow::bail!("unknown oracle mode or argument count"),
     }
 
     let process = Process::<N>::load().context("load pinned Mainnet process")?;

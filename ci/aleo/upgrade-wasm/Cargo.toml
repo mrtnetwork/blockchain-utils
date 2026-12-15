@@ -1,0 +1,24 @@
+[package]
+name = "aleo-upgrade-wasm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bu-core = { path = "../crates/bu-core" }
+bu-curves = { path = "../crates/bu-curves" }
+bu-exec = { path = "../crates/bu-exec" }
+bu-varuna = { path = "../crates/bu-varuna" }
+wasm-bindgen = { version = "=0.2.92", default-features = false, features = ["std"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3
+panic = "abort"
+strip = true

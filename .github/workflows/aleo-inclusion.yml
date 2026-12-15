@@ -282,6 +282,105 @@ jobs:
           fi
           cat "$run_dir/markers"
 
+  upgrade-node-wasm:
+    if: ${{ contains(github.event.head_commit.message, '[test-upgrade-node-wasm]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify the sole-upgrade transaction returned by generated WASM
+        working-directory: ci/aleo/split-proof
+        shell: bash
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          set -euo pipefail
+          umask 077
+          run_dir="$(mktemp -d "$RUNNER_TEMP/aleo-upgrade-node-wasm.XXXXXXXX")"
+          active_unit=''
+          cleanup() {
+            if [[ -n "$active_unit" ]]; then
+              sudo --non-interactive systemctl stop "$active_unit" >/dev/null 2>&1 || true
+            fi
+            rm -rf -- "$run_dir"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          export CARGO_TARGET_DIR="$run_dir/target"
+          cat >"$run_dir/expected" <<'EOF'
+          UPGRADE_NODE pinned V0 fixture and authenticated SRS material prepared
+          UPGRADE_NODE generated WASM loaded authenticated params
+          UPGRADE_NODE generated WASM rejection and owned result matched
+          UPGRADE_NODE native verifier accepted canonical fee-absent transaction
+          EOF
+
+          capture() {
+            local stage="$1"
+            shift
+            if ! "$@" >>"$run_dir/stdout" 2>>"$run_dir/stderr"; then
+              grep -Fxf "$run_dir/expected" "$run_dir/stdout" || true
+              printf 'Aleo generated WASM oracle stage failed: %s\n' "$stage" >&2
+              exit 1
+            fi
+          }
+          guarded() {
+            local seconds="$1" status=0
+            shift
+            active_unit="aleo-upgrade-node-${run_dir##*.}-$seconds.service"
+            sudo --non-interactive systemd-run --quiet --wait --pipe --collect \
+              --unit "$active_unit" \
+              --uid "$(id -u)" --gid "$(id -g)" --working-directory="$PWD" \
+              --service-type=exec --property=UMask=0077 \
+              --property=MemoryMax=5G --property=MemorySwapMax=0 \
+              --property="RuntimeMaxSec=$seconds" --property=TimeoutStopSec=20 \
+              /bin/bash -euo pipefail -c '
+                IFS=: read -r hierarchy controllers group < /proc/self/cgroup
+                test "$hierarchy" = 0
+                test "${group:0:1}" = /
+                test "$(<"/sys/fs/cgroup${group}/memory.max")" = 5368709120
+                test "$(<"/sys/fs/cgroup${group}/memory.swap.max")" = 0
+                exec "$@"
+              ' aleo-resource-guard "$@" || status=$?
+            if (( status == 0 )); then
+              active_unit=''
+            fi
+            return "$status"
+          }
+
+          capture 'cgroup memory controller' grep -qw memory /sys/fs/cgroup/cgroup.controllers
+          capture 'systemd launcher' sudo --non-interactive systemd-run --version
+          node="$(command -v node)"
+          capture 'native oracle build' cargo +stable build --locked --release -j 2
+          capture 'WASM target' rustup target add --toolchain stable wasm32-unknown-unknown
+          capture 'binding compiler toolchain' rustup toolchain install 1.79.0 --profile minimal --no-self-update
+          capture 'binding compiler installation' env CARGO_TARGET_DIR="$run_dir/cli-target" \
+            cargo +1.79.0 install --registry crates-io --locked --version '=0.2.92' \
+            --bin wasm-bindgen --root "$run_dir/cli" wasm-bindgen-cli
+          bindgen="$run_dir/cli/bin/wasm-bindgen"
+          test "$("$bindgen" --version)" = 'wasm-bindgen 0.2.92'
+          capture 'WASM dependency fetch' cargo +stable fetch --locked --target wasm32-unknown-unknown \
+            --manifest-path ../upgrade-wasm/Cargo.toml
+          capture 'WASM build' cargo +stable rustc --offline --locked --release -j 2 \
+            --manifest-path ../upgrade-wasm/Cargo.toml --target wasm32-unknown-unknown \
+            -- -C link-arg=--max-memory=3221225472
+          capture 'Node bindings' "$bindgen" --target nodejs --out-dir "$run_dir/glue" \
+            "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/aleo_upgrade_wasm.wasm"
+
+          oracle="$CARGO_TARGET_DIR/release/aleo-split-package-oracle"
+          capture 'authenticated fixture material' guarded 1800 "$oracle" upgrade-wasm-material "$run_dir"
+          capture 'generated Node proof' guarded 9000 "$node" --max-old-space-size=512 \
+            "$PWD/../upgrade-wasm/prove.cjs" "$run_dir/glue/aleo_upgrade_wasm.js" "$run_dir"
+          capture 'native proof verification' guarded 600 "$oracle" upgrade-wasm-verify "$run_dir"
+
+          if ! sed -n '/^UPGRADE_NODE/p' "$run_dir/stdout" | cmp -s - "$run_dir/expected"; then
+            printf 'Aleo generated WASM oracle markers differed.\n' >&2
+            exit 1
+          fi
+          cat "$run_dir/expected"
+
   private-fee-proof:
     if: ${{ contains(github.event.head_commit.message, '[test-private-fee-proof]') }}
     runs-on: ubuntu-latest
