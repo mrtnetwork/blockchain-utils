@@ -3,7 +3,8 @@
 use alloc::vec::Vec;
 use bu_zcash::sapling::{
     build_output_witness, build_spend_witness, prove_output_with_params, prove_spend_with_params,
-    SaplingOutputBytes, SaplingSpendBytes, MAX_AUTH_PATH, OUTPUT_WITNESS_PACKED_LEN,
+    SaplingOutputBytes, SaplingSpendBytes, GROTH_PROOF_SIZE, MAX_AUTH_PATH,
+    MAX_OUTPUT_VERIFY_INPUTS, MAX_SPEND_VERIFY_INPUTS, OUTPUT_WITNESS_PACKED_LEN,
     SPEND_WITNESS_PACKED_LEN,
 };
 
@@ -99,17 +100,26 @@ fn parse_output_witness(buf: &[u8]) -> Option<SaplingOutputBytes> {
     })
 }
 
-fn emit_bytes(out: *mut u8, out_len: *mut usize, data: &[u8]) -> i32 {
-    if out_len.is_null() {
+unsafe fn preflight_proof_outputs(
+    out_proof: *mut u8,
+    out_proof_len: *mut usize,
+    out_inputs: *mut u8,
+    out_inputs_len: *mut usize,
+    required_inputs: usize,
+) -> i32 {
+    if out_proof_len.is_null() || out_inputs_len.is_null() {
         return BU_SAPLING_ERR_NULL;
     }
     unsafe {
-        if out.is_null() || *out_len < data.len() {
-            *out_len = data.len();
+        if out_proof.is_null()
+            || out_inputs.is_null()
+            || *out_proof_len < GROTH_PROOF_SIZE
+            || *out_inputs_len < required_inputs
+        {
+            *out_proof_len = GROTH_PROOF_SIZE;
+            *out_inputs_len = required_inputs;
             return BU_SAPLING_ERR_LENGTH;
         }
-        core::ptr::copy_nonoverlapping(data.as_ptr(), out, data.len());
-        *out_len = data.len();
     }
     BU_SAPLING_OK
 }
@@ -119,13 +129,22 @@ fn emit_bytes(out: *mut u8, out_len: *mut usize, data: &[u8]) -> i32 {
 /// - `kind`: 0 = Spend (witness `BU_SAPLING_SPEND_INPUT_LEN` bytes),
 ///   1 = Output (witness `BU_SAPLING_OUTPUT_INPUT_LEN` bytes)
 /// - Writes 192-byte proof to `out_proof` and positional public inputs
-///   (7/5×32B) to `out_inputs` (length-query pattern on both).
-#[no_mangle]
+///   (224 bytes for Spend, 160 for Output) to `out_inputs`.
+/// - Given a matching handle and a parseable witness, a null or short data
+///   buffer returns `BU_SAPLING_ERR_LENGTH` with both required sizes. The data
+///   buffers and RNG state are untouched. A null length pointer returns
+///   `BU_SAPLING_ERR_NULL` without writing either buffer or length.
+///   Prover-side validation runs after both data buffers pass the size check.
+///
 /// # Safety
-/// Pointer arguments must be non-null and address readable/writable
-/// memory of at least the documented lengths. Null pointers are
-/// rejected with an error code; short or invalid buffers are the
-/// caller’s responsibility.
+/// A non-null `handle` must be a live Sapling parameter handle. A non-null
+/// `witness` must address `witness_len` initialized readable bytes in one
+/// allocation, with length at most `isize::MAX`. Each non-null length pointer
+/// must be aligned, readable and writable, with its initial value giving the
+/// capacity of the corresponding non-null data buffer. Non-null data buffers
+/// must be writable for their specified capacities. Output buffers and length
+/// slots must be disjoint from one another and the handle and witness storage.
+#[no_mangle]
 pub unsafe extern "C" fn bu_sapling_prove(
     handle: *const BuSaplingParams,
     kind: u32,
@@ -141,7 +160,7 @@ pub unsafe extern "C" fn bu_sapling_prove(
     }
     let params = &(*handle).inner;
     let buf = core::slice::from_raw_parts(witness, witness_len);
-    match kind {
+    let out = match kind {
         KIND_SPEND_U32 => {
             if !(*handle).is_spend {
                 return BU_SAPLING_ERR_KIND;
@@ -154,21 +173,17 @@ pub unsafe extern "C" fn bu_sapling_prove(
                 Ok(w) => w,
                 Err(_) => return BU_SAPLING_ERR_PARSE,
             };
-            let (out, _) = match prove_spend_with_params(params, &full) {
-                Ok(r) => r,
-                Err(_) => return BU_SAPLING_ERR_PROVE,
-            };
-            let mut flat = Vec::with_capacity(out.public_inputs.len() * 32);
-            for s in &out.public_inputs {
-                let mut b = [0u8; 32];
-                s.to_bytes_le(&mut b);
-                flat.extend_from_slice(&b);
-            }
-            let rc = emit_bytes(out_proof, out_proof_len, &out.proof);
+            let rc = preflight_proof_outputs(
+                out_proof,
+                out_proof_len,
+                out_inputs,
+                out_inputs_len,
+                MAX_SPEND_VERIFY_INPUTS * 32,
+            );
             if rc != BU_SAPLING_OK {
                 return rc;
             }
-            emit_bytes(out_inputs, out_inputs_len, &flat)
+            prove_spend_with_params(params, &full).map(|(out, _)| out)
         }
         KIND_OUTPUT_U32 => {
             if (*handle).is_spend {
@@ -179,22 +194,33 @@ pub unsafe extern "C" fn bu_sapling_prove(
                 None => return BU_SAPLING_ERR_PARSE,
             };
             let full = build_output_witness(&w);
-            let (out, _) = match prove_output_with_params(params, &full) {
-                Ok(r) => r,
-                Err(_) => return BU_SAPLING_ERR_PROVE,
-            };
-            let mut flat = Vec::with_capacity(out.public_inputs.len() * 32);
-            for s in &out.public_inputs {
-                let mut b = [0u8; 32];
-                s.to_bytes_le(&mut b);
-                flat.extend_from_slice(&b);
-            }
-            let rc = emit_bytes(out_proof, out_proof_len, &out.proof);
+            let rc = preflight_proof_outputs(
+                out_proof,
+                out_proof_len,
+                out_inputs,
+                out_inputs_len,
+                MAX_OUTPUT_VERIFY_INPUTS * 32,
+            );
             if rc != BU_SAPLING_OK {
                 return rc;
             }
-            emit_bytes(out_inputs, out_inputs_len, &flat)
+            prove_output_with_params(params, &full).map(|(out, _)| out)
         }
-        _ => BU_SAPLING_ERR_KIND,
+        _ => return BU_SAPLING_ERR_KIND,
+    };
+    let Ok(out) = out else {
+        return BU_SAPLING_ERR_PROVE;
+    };
+    let mut flat = Vec::with_capacity(out.public_inputs.len() * 32);
+    for scalar in &out.public_inputs {
+        let mut field = [0u8; 32];
+        scalar.to_bytes_le(&mut field);
+        flat.extend_from_slice(&field);
     }
+    // The two prover routes enforce their positional public input counts.
+    core::ptr::copy_nonoverlapping(out.proof.as_ptr(), out_proof, GROTH_PROOF_SIZE);
+    core::ptr::copy_nonoverlapping(flat.as_ptr(), out_inputs, flat.len());
+    *out_proof_len = GROTH_PROOF_SIZE;
+    *out_inputs_len = flat.len();
+    BU_SAPLING_OK
 }
