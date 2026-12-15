@@ -11,11 +11,15 @@ jobs:
   zip244-oracle:
     if: >-
       ${{ contains(github.event.head_commit.message, '[test-zip244]')
-          || contains(github.event.head_commit.message, '[test-zip244-shielded]') }}
+          || contains(github.event.head_commit.message, '[test-zip244-shielded]')
+          || contains(github.event.head_commit.message, '[test-zip244-transparent-sighash]') }}
     env:
       ZIP244_ORACLE_MODE: >-
-        ${{ contains(github.event.head_commit.message, '[test-zip244-shielded]')
-            && 'shielded' || 'transactions' }}
+        ${{ contains(github.event.head_commit.message, '[test-zip244-transparent-sighash]')
+            && (contains(github.event.head_commit.message, '[test-zip244-shielded]')
+                && 'both' || 'transparent-sighash')
+            || (contains(github.event.head_commit.message, '[test-zip244-shielded]')
+                && 'shielded' || 'transactions') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -32,6 +36,8 @@ jobs:
           case "$ZIP244_ORACLE_MODE" in
             transactions) oracle_args=() ;;
             shielded) oracle_args=(--shielded) ;;
+            transparent-sighash) oracle_args=(--transparent-sighash) ;;
+            both) oracle_args=(--shielded --transparent-sighash) ;;
             *) fail 'ZIP244 oracle mode mismatch' ;;
           esac
 
@@ -197,8 +203,11 @@ jobs:
           ZIP244 Orchard vector 6 ok
           ZIP244 oracle ok
           EXPECTED
-          if [[ "$ZIP244_ORACLE_MODE" == shielded ]]; then
+          if [[ "$ZIP244_ORACLE_MODE" == shielded || "$ZIP244_ORACLE_MODE" == both ]]; then
             printf '%s\n' 'ZIP244 shielded signature digests for 10 public vectors ok' >> "$run_dir/expected.stdout"
+          fi
+          if [[ "$ZIP244_ORACLE_MODE" == transparent-sighash || "$ZIP244_ORACLE_MODE" == both ]]; then
+            printf '%s\n' 'ZIP244 transparent signature digests for 30 published modes and 15 selected prevouts with 6 unmatched SINGLE rejections ok' >> "$run_dir/expected.stdout"
           fi
           if [[ -s "$run_dir/stderr" ]] || ! cmp -s -- "$run_dir/expected.stdout" "$run_dir/stdout"; then
             fail 'ZIP244 result markers mismatch'

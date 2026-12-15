@@ -220,11 +220,20 @@ fn compare_reference(wire: &[u8], case: &Case) -> Result<(), &'static str> {
 fn run() -> Result<(), &'static str> {
     let mut args = env::args_os().skip(1);
     let path = args.next().ok_or("expected a fixture source path")?;
-    let check_shielded = match args.next() {
-        None => false,
-        Some(mode) if mode == "--shielded" && args.next().is_none() => true,
-        Some(_) => return Err("expected a fixture source path and optional --shielded"),
-    };
+    let (check_shielded, check_transparent) =
+        match (args.next(), args.next(), args.next()) {
+            (None, None, None) => (false, false),
+            (Some(mode), None, None) if mode == "--shielded" => (true, false),
+            (Some(mode), None, None) if mode == "--transparent-sighash" => (false, true),
+            (Some(first), Some(second), None)
+                if first == "--shielded" && second == "--transparent-sighash" =>
+            {
+                (true, true)
+            }
+            _ => return Err(
+                "expected a fixture source path and optional --shielded and --transparent-sighash",
+            ),
+        };
     let source = read_fixture_source(Path::new(&path))?;
     let (_, zip244) = source
         .split_once("\npub mod zip_0244 {\n")
@@ -240,8 +249,12 @@ fn run() -> Result<(), &'static str> {
             .ok_or("ZIP 244 fixture index")?;
         compare_reference(&fixture_wire(source_case, case)?, case)?;
     }
-    if check_shielded {
-        shielded::compare_all(zip244.split(marker).skip(1))?;
+    if check_shielded || check_transparent {
+        shielded::compare_all(
+            zip244.split(marker).skip(1),
+            check_shielded,
+            check_transparent,
+        )?;
     }
     for case in &CASES {
         println!("{}", case.marker);
@@ -249,6 +262,9 @@ fn run() -> Result<(), &'static str> {
     println!("ZIP244 oracle ok");
     if check_shielded {
         println!("ZIP244 shielded signature digests for 10 public vectors ok");
+    }
+    if check_transparent {
+        println!("ZIP244 transparent signature digests for 30 published modes and 15 selected prevouts with 6 unmatched SINGLE rejections ok");
     }
     Ok(())
 }

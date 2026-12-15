@@ -110,7 +110,68 @@ pub fn v5_shielded_signature_digest(
     transaction: &[u8],
     previous_outputs: &[V5PreviousOutput<'_>],
 ) -> Result<[u8; 32]> {
-    Ok(parse_v5_digests(transaction, Some(previous_outputs))?.effect_digest)
+    let signing = V5SigningRequest {
+        previous_outputs: V5TransparentPrevouts::AllOrdered(previous_outputs),
+        transparent_target: None,
+    };
+    Ok(parse_v5_digests(transaction, Some(signing))?.effect_digest)
+}
+
+/// The six explicit NU5 V5 ZIP 244 transparent signature hash types.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum V5TransparentSighashType {
+    All = 0x01,
+    None = 0x02,
+    Single = 0x03,
+    AllAnyoneCanPay = 0x81,
+    NoneAnyoneCanPay = 0x82,
+    SingleAnyoneCanPay = 0x83,
+}
+
+/// Authenticated previous outputs for one transparent signature digest.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum V5TransparentPrevouts<'a> {
+    /// One previous output per transparent input, in transaction wire order.
+    AllOrdered(&'a [V5PreviousOutput<'a>]),
+    /// The previous output for the input being signed. Requires ANYONECANPAY.
+    Selected(&'a V5PreviousOutput<'a>),
+}
+
+/// Derive the NU5 V5 ZIP 244 signature digest for one ordinary transparent input.
+///
+/// The zero-based index selects a transparent input. Coinbase transactions have
+/// no signable transparent input. The supplied previous outputs must come from
+/// a trusted source, and each supplied outpoint must match its wire input. The
+/// selected record supplies both the amount and the raw scriptPubKey.
+///
+/// A SINGLE hash type requires a transparent output at the same index and
+/// returns [`Error::InvalidEncoding`] if that output is absent.
+/// The digest is in native hash byte order. Wire limits and structural checks
+/// are the same as in [`v5_transaction_digests`].
+pub fn v5_transparent_signature_digest(
+    transaction: &[u8],
+    input_index: usize,
+    hash_type: V5TransparentSighashType,
+    previous_outputs: V5TransparentPrevouts<'_>,
+) -> Result<[u8; 32]> {
+    let signing = V5SigningRequest {
+        previous_outputs,
+        transparent_target: Some((input_index, hash_type)),
+    };
+    Ok(parse_v5_digests(transaction, Some(signing))?.effect_digest)
+}
+
+struct V5SigningRequest<'a> {
+    previous_outputs: V5TransparentPrevouts<'a>,
+    transparent_target: Option<(usize, V5TransparentSighashType)>,
+}
+
+struct V5SigningInputs<'a> {
+    previous_outputs: V5TransparentPrevouts<'a>,
+    amounts: Blake2b,
+    script_pubkeys: Blake2b,
+    current_input: Blake2b,
 }
 
 struct ParsedV5Digests<'a> {
@@ -123,7 +184,7 @@ struct ParsedV5Digests<'a> {
 
 fn parse_v5_digests<'a>(
     transaction: &'a [u8],
-    previous_outputs: Option<&[V5PreviousOutput<'_>]>,
+    signing: Option<V5SigningRequest<'_>>,
 ) -> Result<ParsedV5Digests<'a>> {
     if transaction.len() > MAX_TRANSACTION_BYTES {
         return Err(Error::InvalidLength);
@@ -143,20 +204,45 @@ fn parse_v5_digests<'a>(
     if inputs > remaining.len() / MIN_INPUT_BYTES {
         return Err(Error::InvalidLength);
     }
-    let mut signing_inputs = if let Some(records) = previous_outputs {
+    let transparent_target = signing
+        .as_ref()
+        .and_then(|request| request.transparent_target);
+    let hash_type =
+        transparent_target.map_or(V5TransparentSighashType::All, |(_, mode)| mode) as u8;
+    let anyone_can_pay = hash_type & 0x80 != 0;
+    let output_mode = hash_type & 0x1f;
+    let single_output_index = transparent_target
+        .filter(|_| output_mode == V5TransparentSighashType::Single as u8)
+        .map(|(index, _)| index);
+
+    let mut signing_inputs = if let Some(request) = &signing {
         let coinbase = inputs == 1
             && remaining[..32] == [0; 32]
             && remaining[32..OUTPOINT_BYTES] == u32::MAX.to_le_bytes();
-        let required = if coinbase { 0 } else { inputs };
-        if records.len() != required {
-            return Err(Error::InvalidLength);
+        if let Some((index, _)) = transparent_target {
+            if coinbase {
+                return Err(Error::InvalidEncoding);
+            }
+            if index >= inputs {
+                return Err(Error::InvalidLength);
+            }
         }
-        (required != 0).then(|| {
-            (
-                records,
-                hasher(b"ZTxTrAmountsHash"),
-                hasher(b"ZTxTrScriptsHash"),
-            )
+
+        let required = if coinbase { 0 } else { inputs };
+        match request.previous_outputs {
+            V5TransparentPrevouts::AllOrdered(records) if records.len() != required => {
+                return Err(Error::InvalidLength);
+            }
+            V5TransparentPrevouts::Selected(_) if !anyone_can_pay => {
+                return Err(Error::InvalidEncoding);
+            }
+            _ => {}
+        }
+        (required != 0).then(|| V5SigningInputs {
+            previous_outputs: request.previous_outputs,
+            amounts: hasher(b"ZTxTrAmountsHash"),
+            script_pubkeys: hasher(b"ZTxTrScriptsHash"),
+            current_input: hasher(b"Zcash___TxInHash"),
         })
     } else {
         None
@@ -167,20 +253,46 @@ fn parse_v5_digests<'a>(
     let mut script_sigs = hasher(b"ZTxAuthTransHash");
     for index in 0..inputs {
         let outpoint = take_array::<OUTPOINT_BYTES>(&mut remaining)?;
-        prevouts.update(outpoint);
         let script_sig = take_script(&mut remaining)?;
-        if previous_outputs.is_none() {
+        if signing.is_none() {
             script_sigs.update(script_sig);
         }
-        sequences.update(take(&mut remaining, 4)?);
+        let sequence = take(&mut remaining, 4)?;
+        if !anyone_can_pay {
+            prevouts.update(outpoint);
+            sequences.update(sequence);
+        }
 
-        if let Some((records, amounts, script_pubkeys)) = &mut signing_inputs {
-            let previous = &records[index];
+        if let Some(inputs) = &mut signing_inputs {
+            let selected = transparent_target.is_some_and(|(target, _)| target == index);
+            let previous = match inputs.previous_outputs {
+                V5TransparentPrevouts::AllOrdered(records) => &records[index],
+                V5TransparentPrevouts::Selected(record) if selected => record,
+                V5TransparentPrevouts::Selected(_) => continue,
+            };
             if previous.outpoint != *outpoint || previous.amount_zatoshis > MAX_MONEY {
                 return Err(Error::InvalidEncoding);
             }
-            amounts.update(&previous.amount_zatoshis.to_le_bytes());
-            hash_script_pubkey(script_pubkeys, previous.script_pubkey)?;
+            let script_length = script_pubkey_length(previous.script_pubkey)?;
+            let amount = previous.amount_zatoshis.to_le_bytes();
+            if !anyone_can_pay {
+                inputs.amounts.update(&amount);
+                hash_script_pubkey(
+                    &mut inputs.script_pubkeys,
+                    previous.script_pubkey,
+                    script_length,
+                );
+            }
+            if selected {
+                inputs.current_input.update(outpoint);
+                inputs.current_input.update(&amount);
+                hash_script_pubkey(
+                    &mut inputs.current_input,
+                    previous.script_pubkey,
+                    script_length,
+                );
+                inputs.current_input.update(sequence);
+            }
         }
     }
 
@@ -189,13 +301,17 @@ fn parse_v5_digests<'a>(
         return Err(Error::InvalidLength);
     }
     let mut output_hash = hasher(b"ZTxIdOutputsHash");
-    for _ in 0..outputs {
+    for index in 0..outputs {
         let amount = take_array(&mut remaining)?;
         if u64::from_le_bytes(*amount) > MAX_MONEY {
             return Err(Error::InvalidEncoding);
         }
-        output_hash.update(amount);
-        output_hash.update(take_script(&mut remaining)?);
+        let script = take_script(&mut remaining)?;
+        if output_mode == V5TransparentSighashType::All as u8 || single_output_index == Some(index)
+        {
+            output_hash.update(amount);
+            output_hash.update(script);
+        }
     }
 
     let (sapling, sapling_auth) = sapling_digests(&mut remaining)?;
@@ -203,16 +319,19 @@ fn parse_v5_digests<'a>(
     if !remaining.is_empty() {
         return Err(Error::InvalidLength);
     }
+    if single_output_index.is_some_and(|index| index >= outputs) {
+        return Err(Error::InvalidEncoding);
+    }
 
     let mut transparent = hasher(b"ZTxIdTranspaHash");
-    if let Some((_, amounts, script_pubkeys)) = signing_inputs {
-        transparent.update(&[0x01]); // SIGHASH_ALL.
+    if let Some(inputs) = signing_inputs {
+        transparent.update(&[hash_type]);
         transparent.update(&finish(prevouts));
-        transparent.update(&finish(amounts));
-        transparent.update(&finish(script_pubkeys));
+        transparent.update(&finish(inputs.amounts));
+        transparent.update(&finish(inputs.script_pubkeys));
         transparent.update(&finish(sequences));
         transparent.update(&finish(output_hash));
-        transparent.update(&digest(b"Zcash___TxInHash", &[]));
+        transparent.update(&finish(inputs.current_input));
     } else if inputs != 0 || outputs != 0 {
         transparent.update(&finish(prevouts));
         transparent.update(&finish(sequences));
@@ -475,11 +594,15 @@ fn take_script<'a>(remaining: &mut &'a [u8]) -> Result<&'a [u8]> {
     Ok(&encoded[..encoded.len() - remaining.len()])
 }
 
-fn hash_script_pubkey(state: &mut Blake2b, script: &[u8]) -> Result<()> {
+fn script_pubkey_length(script: &[u8]) -> Result<u32> {
     let len = u32::try_from(script.len()).map_err(|_| Error::InvalidEncoding)?;
     if u64::from(len) > MAX_COMPACT_SIZE {
         return Err(Error::InvalidEncoding);
     }
+    Ok(len)
+}
+
+fn hash_script_pubkey(state: &mut Blake2b, script: &[u8], len: u32) {
     match len {
         0..=0xfc => state.update(&[len as u8]),
         0xfd..=0xffff => {
@@ -492,7 +615,6 @@ fn hash_script_pubkey(state: &mut Blake2b, script: &[u8]) -> Result<()> {
         }
     }
     state.update(script);
-    Ok(())
 }
 
 fn hasher(personal: &[u8; 16]) -> Blake2b {
