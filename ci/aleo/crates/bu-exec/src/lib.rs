@@ -67,6 +67,10 @@ pub use transfer::build_transfer_public;
 pub mod package;
 pub use credits_record::CreditsPlaintextRecord;
 pub use package::{authorize_credits, CreditsCall};
+pub use package::{
+    prepare_upgrade, prove_upgrade, MainnetUpgradeProofKeys, PreparedUpgradePackage,
+    ProvedUpgradePackage, UpgradePackageInputs,
+};
 pub mod finalize;
 pub mod transition;
 pub use finalize::FValue;

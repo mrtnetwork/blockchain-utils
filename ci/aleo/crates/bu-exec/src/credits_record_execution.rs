@@ -1,13 +1,19 @@
-//! Mainnet join, split, and private fee circuits for credits records.
+//! Mainnet join, split, upgrade, and private fee circuits for credits records.
+
+use alloc::string::String;
 
 use crate::bhp1024::compute_function_id_value;
 use crate::builder::{Builder, CField, ExecError};
 use crate::credits_record::{CCreditsRecord, CCreditsRecordOutputId};
+use crate::interpreter::CValue;
 use crate::request::{
     build_credits_request, CInputValue, CreditsRequestInput, CreditsRequestInputs,
     InjectedCreditsRequestInput, InjectedInput, RequestCircuit,
 };
-use crate::response::{response_credits_record_id, response_two_credits_record_ids};
+use crate::response::{
+    response_credits_record_id, response_record_then_future_ids, response_two_credits_record_ids,
+    CFuture,
+};
 use crate::values::CU64;
 
 pub(crate) const SPLIT_FEE: u64 = 10_000;
@@ -15,6 +21,9 @@ pub(crate) const SPLIT_FIRST_REGISTER: u64 = 4;
 pub(crate) const SPLIT_CHANGE_REGISTER: u64 = 5;
 pub(crate) const JOIN_RECORD_REGISTER: u64 = 3;
 pub(crate) const FEE_PRIVATE_CHANGE_REGISTER: u64 = 6;
+pub(crate) const UPGRADE_FUNCTION: &str = "upgrade";
+pub(crate) const UPGRADE_RECORD_REGISTER: u64 = 2;
+pub(crate) const MAX_UPGRADE_MICROCREDITS: u64 = 1_000_000_000_000;
 
 /// The request and record outputs of a credits operation.
 pub struct CreditsRecordCircuit<const N: usize> {
@@ -187,6 +196,48 @@ pub fn build_split(
             response_start - function_start,
             b.num_constraints() - response_start,
         ],
+    })
+}
+
+pub(crate) struct UpgradeCircuit {
+    pub(crate) record: CCreditsRecord,
+    pub(crate) record_id: CCreditsRecordOutputId,
+    pub(crate) future: CFuture,
+    pub(crate) future_id: CField,
+}
+
+pub(crate) fn build_upgrade(
+    b: &mut Builder,
+    inputs: &CreditsRequestInputs,
+) -> Result<UpgradeCircuit, ExecError> {
+    let request =
+        build_checked_credits_request(b, inputs, UPGRADE_FUNCTION, &[CreditsInputKind::Record])?;
+    let [InjectedCreditsRequestInput::Record(input)] = request.inputs.as_slice() else {
+        return Err(ExecError::InvalidLength);
+    };
+    let cap = CU64::new_constant(b, MAX_UPGRADE_MICROCREDITS);
+    let at_most_cap = cap.is_less_than(b, input.microcredits())?.not();
+    b.enforce_equal(&at_most_cap.to_field(), &b.one())?;
+
+    let record = CCreditsRecord::cast(
+        b,
+        input.owner().clone(),
+        input.microcredits().clone(),
+        &request.tvk,
+        UPGRADE_RECORD_REGISTER,
+    )?;
+    let future = CFuture {
+        program_id: String::from("credits.aleo"),
+        function_name: String::from(UPGRADE_FUNCTION),
+        arguments: alloc::vec![CValue::U64(input.microcredits().clone())],
+    };
+    let (record_id, future_id) =
+        response_record_then_future_ids(b, &request, &record, UPGRADE_RECORD_REGISTER, &future)?;
+    Ok(UpgradeCircuit {
+        record,
+        record_id,
+        future,
+        future_id,
     })
 }
 

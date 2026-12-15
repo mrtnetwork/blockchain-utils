@@ -1,6 +1,7 @@
 //! Synthetic Mainnet split reference values and verification inputs.
 
 mod membership;
+pub(super) mod upgrade;
 
 use std::{io::Cursor, sync::Arc};
 

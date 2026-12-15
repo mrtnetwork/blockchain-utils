@@ -16,12 +16,18 @@ pub const MAINNET_V1_INCLUSION_HEIGHT: u32 = 9_430_001;
 
 pub(super) const RECORD_SPEND_BATCH_SIZES: &[usize] = &[1, 1];
 
+enum CreditsInclusionPurpose {
+    Spend,
+    Upgrade,
+}
+
 pub(super) struct InclusionWitness {
     path: StatePathValue,
     commitment: Fr,
     gamma: EdwardsBls12Point,
     serial_number: Fr,
     local_root: Fr,
+    is_record_block_height_reached: bool,
 }
 
 impl InclusionWitness {
@@ -30,20 +36,47 @@ impl InclusionWitness {
         expected_global_state_root: &Fr,
         record_id: &CreditsRecordInputId,
     ) -> Result<Self, ExecError> {
+        Self::for_purpose(
+            path,
+            expected_global_state_root,
+            record_id,
+            CreditsInclusionPurpose::Spend,
+        )
+    }
+
+    pub(super) fn new_upgrade(
+        path: &StatePathValue,
+        expected_global_state_root: &Fr,
+        record_id: &CreditsRecordInputId,
+    ) -> Result<Self, ExecError> {
+        Self::for_purpose(
+            path,
+            expected_global_state_root,
+            record_id,
+            CreditsInclusionPurpose::Upgrade,
+        )
+    }
+
+    fn for_purpose(
+        path: &StatePathValue,
+        expected_global_state_root: &Fr,
+        record_id: &CreditsRecordInputId,
+        purpose: CreditsInclusionPurpose,
+    ) -> Result<Self, ExecError> {
         path.verify_global_record(expected_global_state_root, &record_id.commitment)?;
         let serial = serial_number_from_gamma_value(&record_id.gamma, &record_id.commitment)?;
         constraint(serial.ct_eq(&record_id.serial_number) == 1)?;
         let record_height =
             u32::try_from(path.block_path.leaf_index).map_err(|_| ExecError::InvalidLength)?;
-        // The supported credits call spends an existing record through the
-        // non-upgrade V1 route and must meet the reference height predicate.
-        constraint(record_height >= MAINNET_V1_INCLUSION_HEIGHT)?;
+        let is_record_block_height_reached = matches!(purpose, CreditsInclusionPurpose::Spend);
+        constraint((record_height >= MAINNET_V1_INCLUSION_HEIGHT) == is_record_block_height_reached)?;
         Ok(Self {
             path: path.clone(),
             commitment: record_id.commitment,
             gamma: record_id.gamma,
             serial_number: record_id.serial_number,
             local_root: execution_id(&[]),
+            is_record_block_height_reached,
         })
     }
 
@@ -53,7 +86,7 @@ impl InclusionWitness {
             self.path.global_state_root,
             self.local_root,
             self.serial_number,
-            Fr::one(),
+            Fr::from_u64(u64::from(self.is_record_block_height_reached)),
             Fr::from_u64(u64::from(MAINNET_V1_INCLUSION_HEIGHT)),
         ]
     }
@@ -64,7 +97,7 @@ impl InclusionWitness {
             commitment: self.commitment,
             gamma: self.gamma,
             serial_number: self.serial_number,
-            is_record_block_height_reached: true,
+            is_record_block_height_reached: self.is_record_block_height_reached,
             upgrade_block_height: MAINNET_V1_INCLUSION_HEIGHT,
             local_state_root: self.local_root,
             is_global: true,

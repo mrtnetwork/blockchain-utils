@@ -381,6 +381,30 @@ pub(super) fn authorize_credits_with_r(
 ) -> Result<CreditsRequestInputs, ExecError> {
     let context = SigningContext::new(private_key, r)?;
     let (function, arguments) = call.inputs();
+    authorize_credits_inputs(context, r, function, arguments)
+}
+
+pub(super) fn authorize_upgrade(
+    private_key: &AleoPrivateKey,
+    nonce_field: &Fr,
+    record: &CreditsPlaintextRecord,
+) -> Result<CreditsRequestInputs, ExecError> {
+    let r = r_from_nonce(private_key, nonce_field)?;
+    let context = SigningContext::new(private_key, &r)?;
+    authorize_credits_inputs(
+        context,
+        &r,
+        crate::credits_record_execution::UPGRADE_FUNCTION,
+        alloc::vec![CreditsInput::Record(record)],
+    )
+}
+
+fn authorize_credits_inputs(
+    context: SigningContext,
+    r: &EdwardsBls12Scalar,
+    function: &str,
+    arguments: Vec<CreditsInput<'_>>,
+) -> Result<CreditsRequestInputs, ExecError> {
     let function_id = compute_function_id_value(0, "credits", "aleo", function);
     let mut inputs = Vec::with_capacity(arguments.len());
     let mut message = Vec::new();

@@ -20,6 +20,13 @@ use snarkvm_utilities::ToBytes;
 use reference::{field, Fixture, AMOUNT, BALANCE, N};
 
 fn main() -> Result<()> {
+    let mut arguments = std::env::args().skip(1);
+    match (arguments.next().as_deref(), arguments.next()) {
+        (None, None) => {}
+        (Some("upgrade"), None) => return reference::upgrade::run(),
+        _ => anyhow::bail!("expected no arguments or upgrade"),
+    }
+
     let process = Process::<N>::load().context("load pinned Mainnet process")?;
     let fixture = reference::fixture(&process)?;
     let prepared = prepare(&fixture)?;
