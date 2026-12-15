@@ -198,6 +198,18 @@ fn load_operand(regs: &[FValue], operand: &Operand) -> Result<FValue, ExecError>
     }
 }
 
+fn compare_operands(regs: &[FValue], operands: &[Operand]) -> Result<bool, ExecError> {
+    let [first, second] = operands else {
+        return Err(ExecError::Unsupported);
+    };
+    let first = load_operand(regs, first)?;
+    let second = load_operand(regs, second)?;
+    if first.kind() != second.kind() {
+        return Err(ExecError::Unsupported);
+    }
+    Ok(fvalues_equal(&first, &second))
+}
+
 fn mapping_entry(
     program: &Program,
     regs: &[FValue],
@@ -241,7 +253,7 @@ fn check_destination(instruction: &Instruction, next: usize) -> Result<(), ExecE
 /// block commits the store clone and its program binding only on success.
 /// `contains` reports key presence, and `remove` is a no-op for an absent key
 /// in a declared mapping.
-/// A missing `get` or a failed `assert.eq` returns
+/// A missing `get` or a failed equality assertion returns
 /// [`ExecError::ConstraintUnsatisfied`]. Checked unsigned arithmetic returns
 /// [`ExecError::Overflow`] on overflow or underflow. Malformed addresses return
 /// [`ExecError::Parse`].
@@ -354,21 +366,35 @@ pub fn execute_finalize(
                 .ok_or(ExecError::Overflow)?;
                 regs.push(FValue::U64(result));
             }
-            "assert.eq" => {
-                let [a, b] = instr.operands.as_slice() else {
-                    return Err(ExecError::Unsupported);
-                };
+            "assert.eq" | "assert.neq" => {
                 if instr.dest.is_some() || instr.into_mapping.is_some() {
                     return Err(ExecError::Unsupported);
                 }
-                let a = load_operand(&regs, a)?;
-                let b = load_operand(&regs, b)?;
-                if a.kind() != b.kind() {
-                    return Err(ExecError::Unsupported);
-                }
-                if !fvalues_equal(&a, &b) {
+                let equal = compare_operands(&regs, &instr.operands)?;
+                if equal != (instr.opcode == "assert.eq") {
                     return Err(ExecError::ConstraintUnsatisfied);
                 }
+            }
+            "is.eq" | "is.neq" => {
+                check_destination(instr, regs.len())?;
+                let equal = compare_operands(&regs, &instr.operands)?;
+                regs.push(FValue::Bool(equal == (instr.opcode == "is.eq")));
+            }
+            "ternary" => {
+                check_destination(instr, regs.len())?;
+                let [condition, first, second] = instr.operands.as_slice() else {
+                    return Err(ExecError::Unsupported);
+                };
+                let condition = load_operand(&regs, condition)?;
+                let first = load_operand(&regs, first)?;
+                let second = load_operand(&regs, second)?;
+                let FValue::Bool(condition) = condition else {
+                    return Err(ExecError::Unsupported);
+                };
+                if first.kind() != second.kind() {
+                    return Err(ExecError::Unsupported);
+                }
+                regs.push(if condition { first } else { second });
             }
             _ => return Err(ExecError::Unsupported),
         }
