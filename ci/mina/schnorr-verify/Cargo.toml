@@ -1,0 +1,22 @@
+[package]
+name = "mina-schnorr-verify"
+version = "0.1.0"
+edition = "2021"
+license = "MIT AND Apache-2.0"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+bu-core = { path = "../crates/bu-core", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { version = "=0.2.92", optional = true, default-features = false }
+
+[features]
+default = ["alloc"]
+alloc = ["bu-core/alloc"]
+wasm = ["alloc", "dep:wasm-bindgen", "wasm-bindgen/std"]

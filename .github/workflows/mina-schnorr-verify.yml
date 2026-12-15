@@ -1,0 +1,84 @@
+name: Fixed Mina Schnorr verification
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  mina-schnorr-verify:
+    if: ${{ contains(github.event.head_commit.message, '[test-mina-schnorr-verify]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify the fixed signature through Rust, C and generated WASM
+        working-directory: ci/mina/schnorr-verify
+        shell: bash
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          set -euo pipefail
+          run_dir=$(mktemp -d "$RUNNER_TEMP/mina-schnorr-verify.XXXXXXXX")
+          trap 'rm -rf -- "$run_dir"' EXIT
+          export CARGO_TARGET_DIR="$run_dir/target"
+
+          sha256sum --check <<'FIXTURE'
+          f72d385ff786c6dd0c28a4183e17c60d15105dc742590737b55505c0bc64ed08  fixtures/o1js-testnet-fields.bin
+          FIXTURE
+
+          # Preload the optional WASM dependencies for locked offline resolution.
+          cargo +stable fetch --locked --target wasm32-unknown-unknown
+          cargo +stable metadata --offline --locked --format-version 1 \
+            --filter-platform x86_64-unknown-linux-gnu > "$run_dir/native.json"
+          python3 -I - "$run_dir/native.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as metadata_file:
+              metadata = json.load(metadata_file)
+          packages = {package["id"]: package for package in metadata["packages"]}
+          nodes = metadata["resolve"]["nodes"]
+          names = {packages[node["id"]]["name"] for node in nodes}
+          if len(nodes) != 2 or names != {"mina-schnorr-verify", "bu-core"}:
+              sys.exit("Unexpected packages in the native verification graph")
+          if any(packages[node["id"]]["source"] is not None for node in nodes):
+              sys.exit("Expected only local packages in the native verification graph")
+          PY
+
+          cargo +stable test --offline --locked --release --test fixed_verify -- \
+            --exact o1js_testnet_fields_verify --show-output --test-threads=1 \
+            > "$run_dir/native.stdout"
+          cat "$run_dir/native.stdout"
+          cat > "$run_dir/native.expected" <<'NATIVE'
+          test o1js_testnet_fields_verify ... ok
+          Verified fixed o1js testnet signature through typed Rust and checked rejection cases
+          Verified fixed o1js testnet signature through native C and checked rejection cases
+          NATIVE
+          if ! sed -n -e '/^test .* \.\.\. /p' -e '/^Verified fixed o1js /p' "$run_dir/native.stdout" \
+            | cmp -s - "$run_dir/native.expected"; then
+            echo 'Expected the one fixed Mina test and both native verification markers' >&2
+            exit 1
+          fi
+          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' \
+            "$run_dir/native.stdout"
+
+          rustup target add --toolchain stable wasm32-unknown-unknown
+          rustup toolchain install 1.79.0 --profile minimal --no-self-update
+          CARGO_TARGET_DIR="$run_dir/cli-target" cargo +1.79.0 install --registry crates-io \
+            --locked --version '=0.2.92' --bin wasm-bindgen --root "$run_dir/cli" wasm-bindgen-cli
+          bindgen="$run_dir/cli/bin/wasm-bindgen"
+          test "$("$bindgen" --version)" = 'wasm-bindgen 0.2.92'
+          cargo +stable build --offline --locked --release --target wasm32-unknown-unknown --features wasm
+          "$bindgen" --target nodejs --out-dir "$run_dir/glue" \
+            "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/mina_schnorr_verify.wasm"
+          timeout --kill-after=5s 30s node verify.cjs "$run_dir/glue/mina_schnorr_verify.js" \
+            > "$run_dir/wasm.stdout"
+          cat "$run_dir/wasm.stdout"
+          cmp -s "$run_dir/wasm.stdout" - <<'WASM'
+          Verified fixed o1js testnet signature through generated WASM and checked rejection cases
+          WASM
