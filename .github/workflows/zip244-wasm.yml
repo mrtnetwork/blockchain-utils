@@ -9,7 +9,13 @@ permissions:
 
 jobs:
   zip244-wasm:
-    if: ${{ contains(github.event.head_commit.message, '[test-zip244-wasm]') }}
+    if: >-
+      ${{ contains(github.event.head_commit.message, '[test-zip244-wasm]')
+          || contains(github.event.head_commit.message, '[test-zip244-wasm-signatures]') }}
+    env:
+      ZIP244_WASM_MODE: >-
+        ${{ contains(github.event.head_commit.message, '[test-zip244-wasm-signatures]')
+            && 'signatures' || 'transactions' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -23,6 +29,12 @@ jobs:
           set -euo pipefail
           run_dir="$(mktemp -d "$RUNNER_TEMP/zip244-wasm.XXXXXXXX")"
           trap 'rm -rf -- "$run_dir"' EXIT
+
+          case "$ZIP244_WASM_MODE" in
+            transactions) oracle_args=() ;;
+            signatures) oracle_args=(--signature-digest) ;;
+            *) echo 'ZIP244 generated WASM mode mismatch' >&2; exit 1 ;;
+          esac
 
           node_version="$(node --version)"
           if [[ ! "$node_version" =~ ^v([1-9][0-9]*)\.[0-9]+\.[0-9]+$ ]] || (( BASH_REMATCH[1] < 18 )); then
@@ -54,7 +66,7 @@ jobs:
             --manifest-path Cargo.toml --target "$target" --target-dir "$run_dir/target"
           timeout --kill-after=5s 30s "$wasm_bindgen" --target nodejs --out-dir "$run_dir/glue" \
             "$run_dir/target/$target/release/zip244_wasm_verify.wasm"
-          if ! timeout --kill-after=5s 30s node verify.cjs "$run_dir/glue/zip244_wasm_verify.js" \
+          if ! timeout --kill-after=5s 30s node verify.cjs "$run_dir/glue/zip244_wasm_verify.js" "${oracle_args[@]}" \
             > "$run_dir/stdout" 2> "$run_dir/stderr"; then
             echo 'ZIP244 generated WASM check failed' >&2
             exit 1
@@ -64,6 +76,9 @@ jobs:
           ZIP244 generated WASM preserved offset inputs and returned independent buffers
           ZIP244 generated WASM reported expected wire errors
           EXPECTED
+          if [[ "$ZIP244_WASM_MODE" == signatures ]]; then
+            printf '%s\n' 'ZIP244 generated WASM matched shielded and transparent signature digests and checked request framing' >> "$run_dir/expected"
+          fi
           if [[ -s "$run_dir/stderr" ]] || ! cmp -s -- "$run_dir/stdout" "$run_dir/expected"; then
             echo 'Unexpected ZIP244 generated WASM result markers' >&2
             exit 1

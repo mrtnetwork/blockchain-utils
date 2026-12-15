@@ -29,3 +29,12 @@ pub fn zcash_v5_transaction_digests_js(transaction: &[u8]) -> Result<Vec<u8>, Js
     bytes.extend_from_slice(&digests.auth_digest);
     Ok(bytes)
 }
+
+mod connector {
+    pub(super) mod wasm {
+        pub(crate) mod hash;
+    }
+    mod zcash_v5_sighash;
+}
+
+pub use connector::wasm::hash::zcash_v5_signature_digest_js;
