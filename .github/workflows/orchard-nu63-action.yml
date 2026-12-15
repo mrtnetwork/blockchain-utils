@@ -13,7 +13,8 @@ jobs:
       ${{ contains(github.event.head_commit.message, '[test-orchard-nu63-action]')
           || contains(github.event.head_commit.message, '[test-orchard-nu63-native-prove]')
           || contains(github.event.head_commit.message, '[test-orchard-nu63-c-result]')
-          || contains(github.event.head_commit.message, '[test-orchard-nu63-cross-address]') }}
+          || contains(github.event.head_commit.message, '[test-orchard-nu63-cross-address]')
+          || contains(github.event.head_commit.message, '[test-orchard-nu63-two-action]') }}
     env:
       ORCHARD_NU63_ACTION_MODE: >-
         ${{ contains(github.event.head_commit.message, '[test-orchard-nu63-c-result]')
@@ -24,6 +25,8 @@ jobs:
                 && 'official')
             || (contains(github.event.head_commit.message, '[test-orchard-nu63-cross-address]')
                 && 'cross-address-native')
+            || (contains(github.event.head_commit.message, '[test-orchard-nu63-two-action]')
+                && 'two-action-native')
             || 'official' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -41,6 +44,7 @@ jobs:
             native-prove) features=(--features native-prove) ;;
             native-c-prove) features=(--features native-c-prove) ;;
             cross-address-native) features=(--features cross-address-native) ;;
+            two-action-native) features=(--features two-action-native) ;;
             *) echo 'Invalid Orchard NU6.3 Action mode' >&2; exit 1 ;;
           esac
           run_dir="$(mktemp -d "$RUNNER_TEMP/orchard-nu63-action.XXXXXXXX")"
@@ -52,35 +56,45 @@ jobs:
             exit 1
           fi
           expected="$run_dir/expected"
-          if [[ "$ORCHARD_NU63_ACTION_MODE" == cross-address-native ]]; then
+          if [[ "$ORCHARD_NU63_ACTION_MODE" == two-action-native ]]; then
             cat > "$expected" <<'EXPECTED'
+          Matched two ordered Orchard NU6.3 restricted Action statements at one independently checked anchor
+          Matched 3,432 witness bytes to 640 canonical statement bytes and checked batch framing
+          Verified one 7,264-byte official two-Action Orchard NU6.3 proof with both verifiers
+          Verified one 7,264-byte product two-Action Orchard NU6.3 proof with both verifiers
+          Rejected both Orchard NU6.3 proofs after changing the second canonical output commitment or swapping Actions
+          EXPECTED
+          else
+            if [[ "$ORCHARD_NU63_ACTION_MODE" == cross-address-native ]]; then
+              cat > "$expected" <<'EXPECTED'
           Validated two distinct external recipients under the Ironwood V3 selector
           Matched 10 canonical Orchard NU6.3 instance limbs for one cross-address-enabled Action
           EXPECTED
-          else
-            cat > "$expected" <<'EXPECTED'
+            else
+              cat > "$expected" <<'EXPECTED'
           Matched 10 canonical Orchard NU6.3 instance limbs for one restricted Action
           EXPECTED
-          fi
-          cat >> "$expected" <<'EXPECTED'
+            fi
+            cat >> "$expected" <<'EXPECTED'
           Verified one 4,992-byte Orchard NU6.3 proof with official and product verifiers
           Rejected the Orchard NU6.3 proof with a changed canonical anchor
           EXPECTED
-          if [[ "$ORCHARD_NU63_ACTION_MODE" == native-prove ||
-                "$ORCHARD_NU63_ACTION_MODE" == cross-address-native ]]; then
-            cat >> "$expected" <<'EXPECTED'
+            if [[ "$ORCHARD_NU63_ACTION_MODE" == native-prove ||
+                  "$ORCHARD_NU63_ACTION_MODE" == cross-address-native ]]; then
+              cat >> "$expected" <<'EXPECTED'
           Matched one 1,716-byte Orchard NU6.3 witness to its canonical 320-byte statement and checked codec guards
           Verified one 4,992-byte native Orchard NU6.3 proof with product and official verifiers
           Rejected the native Orchard NU6.3 proof with a changed canonical anchor
           EXPECTED
-          fi
-          if [[ "$ORCHARD_NU63_ACTION_MODE" == native-c-prove ]]; then
-            cat >> "$expected" <<'EXPECTED'
+            fi
+            if [[ "$ORCHARD_NU63_ACTION_MODE" == native-c-prove ]]; then
+              cat >> "$expected" <<'EXPECTED'
           Matched one 1,716-byte Orchard NU6.3 witness to its canonical 320-byte statement and checked codec guards
           Copied the owned Orchard NU6.3 C proof after freeing its proving key
           Verified the Orchard NU6.3 C proof with product and official verifiers
           Rejected the Orchard NU6.3 C proof with a changed canonical anchor
           EXPECTED
+            fi
           fi
           if ! cmp -s "$stdout" "$expected"; then
             echo 'Unexpected Orchard NU6.3 Action markers' >&2

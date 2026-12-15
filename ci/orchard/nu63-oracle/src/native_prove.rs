@@ -155,7 +155,11 @@ fn checked_recipient_points(
     Ok((gd, pkd))
 }
 
-fn pack(fixture: &Fixture<'_>, expected: &InstanceLimbs) -> Result<[u8; CIRCUIT_BLOB_LEN]> {
+pub(super) fn pack(
+    fixture: &Fixture<'_>,
+    expected: &InstanceLimbs,
+    position: u32,
+) -> Result<[u8; CIRCUIT_BLOB_LEN]> {
     let Fixture {
         spent,
         output,
@@ -228,7 +232,7 @@ fn pack(fixture: &Fixture<'_>, expected: &InstanceLimbs) -> Result<[u8; CIRCUIT_
 
     let siblings = path.auth_path();
     let pos = path.position();
-    ensure!(pos == POSITION, "wrong fixture path position");
+    ensure!(pos == position, "wrong fixture path position");
     let leaf =
         Option::from(MerkleHashOrchard::from_bytes(&old_x)).context("invalid fixture leaf")?;
     use incrementalmerkletree::Hashable;
@@ -307,7 +311,7 @@ pub(super) fn prove(
     limbs: &InstanceLimbs,
     version: OrchardProtocolVersion,
 ) -> Result<(Proof, DefaultOrchardVerifier)> {
-    let packet = pack(fixture, limbs)?;
+    let packet = pack(fixture, limbs, POSITION)?;
     let wire: &[u8; 320] = limbs.as_flattened().try_into()?;
     ensure!(
         matches!(

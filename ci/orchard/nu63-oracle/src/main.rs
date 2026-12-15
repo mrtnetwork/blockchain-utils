@@ -1,5 +1,10 @@
 #[cfg(feature = "native-prove")]
 mod native_prove;
+#[cfg(all(
+    feature = "two-action-native",
+    not(any(feature = "native-c-prove", feature = "cross-address-native"))
+))]
+mod two_action;
 
 use std::slice;
 
@@ -131,6 +136,14 @@ fn product_instances(
 }
 
 fn main() -> Result<()> {
+    #[cfg(all(
+        feature = "two-action-native",
+        not(any(feature = "native-c-prove", feature = "cross-address-native"))
+    ))]
+    if cfg!(feature = "two-action-native") {
+        return two_action::run();
+    }
+
     // These fixed inputs and RNG seed are for this synthetic Action.
     let spending_key = Option::<SpendingKey>::from(SpendingKey::from_bytes([0x35; 32]))
         .context("invalid fixture spending key")?;
