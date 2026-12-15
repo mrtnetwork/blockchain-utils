@@ -1,0 +1,13 @@
+[package]
+name = "sapling-streaming-vk"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[dependencies]
+bu-core = { path = "../crates/bu-core", default-features = false, features = ["blake2b"] }
+bu-curves = { path = "../crates/bu-curves", default-features = false, features = ["alloc"] }
+projected-groth16 = { package = "bu-groth16", path = "../crates/bu-groth16", default-features = false, features = ["groth16"] }

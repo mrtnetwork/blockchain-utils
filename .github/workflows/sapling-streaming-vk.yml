@@ -1,0 +1,81 @@
+name: Sapling streaming verifying keys
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  sapling-streaming-vk:
+    if: ${{ contains(github.event.head_commit.message, '[test-sapling-streaming-vk]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Compare authenticated streaming and slice verifying keys
+        working-directory: ci/sapling/streaming-vk
+        shell: bash
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          set -euo pipefail
+          run_dir=$(mktemp -d "$RUNNER_TEMP/sapling-streaming-vk.XXXXXXXX")
+          trap 'rm -rf -- "$run_dir"' EXIT
+          export CARGO_TARGET_DIR="$run_dir/target"
+          export SAPLING_SPEND_PARAMS="$run_dir/sapling-spend.params"
+          export SAPLING_OUTPUT_PARAMS="$run_dir/sapling-output.params"
+
+          cargo +stable metadata --offline --locked --format-version 1 > "$run_dir/graph.json"
+          python3 -I - "$run_dir/graph.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as graph_file:
+              packages = json.load(graph_file)["packages"]
+          names = {package["name"] for package in packages}
+          if len(packages) != 4 or names != {"sapling-streaming-vk", "bu-core", "bu-curves", "bu-groth16"}:
+              sys.exit("Unexpected Sapling streaming verification dependency graph")
+          if any(package["source"] is not None for package in packages):
+              sys.exit("Expected only local Sapling streaming verification packages")
+          PY
+
+          status="$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
+            --connect-timeout 15 --max-time 180 --retry 2 --retry-max-time 240 \
+            --max-filesize 47958396 --write-out '%{http_code}' --output "$SAPLING_SPEND_PARAMS" \
+            'https://download.z.cash/downloads/sapling-spend.params.part.1')"
+          if [[ "$status" != 200 || "$(wc -c < "$SAPLING_SPEND_PARAMS")" != 47958396 ]]; then
+            echo 'Unexpected published Sapling Spend parameter response' >&2
+            exit 1
+          fi
+          status="$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
+            --connect-timeout 15 --max-time 120 --retry 2 --retry-max-time 150 \
+            --max-filesize 3592860 --write-out '%{http_code}' --output "$SAPLING_OUTPUT_PARAMS" \
+            'https://download.z.cash/downloads/sapling-output.params.part.1')"
+          if [[ "$status" != 200 || "$(wc -c < "$SAPLING_OUTPUT_PARAMS")" != 3592860 ]]; then
+            echo 'Unexpected published Sapling Output parameter response' >&2
+            exit 1
+          fi
+
+          if ! timeout --kill-after=5s 6m cargo +stable test --offline --locked --release --test official_files -- \
+            --exact authentic_published_sapling_verifying_keys_match --show-output --test-threads=1 \
+            > "$run_dir/test.stdout" 2> "$run_dir/test.stderr"; then
+            echo 'Sapling streaming verifying-key test failed' >&2
+            exit 1
+          fi
+          cat > "$run_dir/expected" <<'EXPECTED'
+          test authentic_published_sapling_verifying_keys_match ... ok
+          Matched authentic Sapling Spend streaming and slice verifying keys
+          Matched authentic Sapling Output streaming and slice verifying keys
+          EXPECTED
+          if ! sed -n -e '/^test .* \.\.\. /p' -e '/^Matched authentic Sapling /p' "$run_dir/test.stdout" \
+            | cmp -s - "$run_dir/expected"; then
+            echo 'Unexpected Sapling streaming verifying-key markers' >&2
+            exit 1
+          fi
+          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' \
+            "$run_dir/test.stdout"
+          cat "$run_dir/expected"
