@@ -1,6 +1,7 @@
 //! A minimal register interpreter for function bodies. It executes `async`,
 //! `assert.eq`/`assert.neq`, `is.eq`/`is.neq`, field `add`, `sub`, `mul`, `div`,
-//! `square`, `neg`, `double`, and `inv`. `U64` supports checked `add`, `sub`, and
+//! `square`, `neg`, `double`, and `inv`. Group registers support `add` and
+//! `sub`. `U64` supports checked `add`, `sub`, and
 //! `mul` and wrapped `add.w` and `sub.w`. `ternary` accepts field, Boolean,
 //! `U64`, or address alternatives. For `async`, a
 //! [`CFuture`] is built from the current program id, the instruction's function
@@ -204,7 +205,9 @@ fn execute_arithmetic(
     let ty = a.plaintext_type();
     let opcode = instr.opcode.as_str();
     let wrapping = matches!(opcode, "add.w" | "sub.w");
-    let supported = ty == Some("u64") || (!wrapping && ty == Some("field"));
+    let supported = ty == Some("u64")
+        || (!wrapping && ty == Some("field"))
+        || (ty == Some("group") && matches!(opcode, "add" | "sub"));
     if !supported || ty != other.plaintext_type() {
         return Err(ExecError::Unsupported);
     }
@@ -228,6 +231,11 @@ fn execute_arithmetic(
             a.sub(&other)
         } else {
             a.add(&other)
+        })),
+        (CValue::Group(a), CValue::Group(other)) => Ok(CValue::Group(if subtract {
+            a.sub(b, &other)?
+        } else {
+            a.add(b, &other)?
         })),
         _ => Err(ExecError::Unsupported),
     }
