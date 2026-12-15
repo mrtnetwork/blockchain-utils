@@ -21,12 +21,14 @@ use pasta_curves::{
 };
 use sha2::{Digest, Sha256};
 
-#[cfg(feature = "native-fixed-verify")]
+#[cfg(any(feature = "native-fixed-verify", feature = "historical-transports"))]
 mod native_fixed;
-#[cfg(feature = "native-fixed-verify")]
+#[cfg(any(feature = "native-fixed-verify", feature = "historical-transports"))]
 mod native_fixed_ffi;
-#[cfg(feature = "wasm-fixed-verify")]
+#[cfg(any(feature = "wasm-fixed-verify", feature = "historical-transports"))]
 mod wasm_fixed;
+#[cfg(feature = "historical-transports")]
+mod historical_transports;
 
 struct Case {
     name: &'static str,
@@ -67,7 +69,11 @@ struct Fixture {
     reference_instance: Instance,
     product_columns: Vec<Vec<PallasFp>>,
     proof: Vec<u8>,
-    #[cfg(any(feature = "native-fixed-verify", feature = "wasm-fixed-verify"))]
+    #[cfg(any(
+        feature = "native-fixed-verify",
+        feature = "wasm-fixed-verify",
+        feature = "historical-transports"
+    ))]
     instance_wire: [u8; INSTANCE_BLOB_LEN],
 }
 
@@ -173,7 +179,11 @@ fn load_fixture(fixture_dir: &Path, case: &Case, wire_version: u32) -> Result<Fi
         reference_instance,
         product_columns: columns,
         proof: proof.to_vec(),
-        #[cfg(any(feature = "native-fixed-verify", feature = "wasm-fixed-verify"))]
+        #[cfg(any(
+        feature = "native-fixed-verify",
+        feature = "wasm-fixed-verify",
+        feature = "historical-transports"
+    ))]
         instance_wire: wire,
     })
 }
@@ -249,6 +259,8 @@ fn main() -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     let historical =
         load_fixture(&fixture_dir, historical_case, 0).context(historical_case.name)?;
+    #[cfg(feature = "historical-transports")]
+    let (historical_proof, historical_instance) = (historical.proof.clone(), historical.instance_wire);
     let mut accepted = BTreeSet::new();
     verify_cases(
         OrchardCircuitVersion::FixedPostNu6_2,
@@ -275,5 +287,7 @@ fn main() -> Result<()> {
         wasm_fixed::verify(&fixed_proof, &fixed_instance)?;
         println!("{}", wasm_fixed::MARKER);
     }
+    #[cfg(feature = "historical-transports")]
+    historical_transports::verify(&historical_proof, &historical_instance)?;
     Ok(())
 }

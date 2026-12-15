@@ -12,10 +12,13 @@ jobs:
     if: >-
       ${{ contains(github.event.head_commit.message, '[test-orchard-verify]')
           || contains(github.event.head_commit.message, '[test-orchard-native-verify-fixed]')
-          || contains(github.event.head_commit.message, '[test-orchard-wasm-verify-fixed]') }}
+          || contains(github.event.head_commit.message, '[test-orchard-wasm-verify-fixed]')
+          || contains(github.event.head_commit.message, '[test-orchard-historical-transports]') }}
     env:
       ORCHARD_VERIFY_MODE: >-
-        ${{ contains(github.event.head_commit.message, '[test-orchard-wasm-verify-fixed]')
+        ${{ contains(github.event.head_commit.message, '[test-orchard-historical-transports]')
+            && 'historical-transports'
+            || contains(github.event.head_commit.message, '[test-orchard-wasm-verify-fixed]')
             && (contains(github.event.head_commit.message, '[test-orchard-native-verify-fixed]')
                 && 'native-and-wasm-fixed' || 'wasm-fixed')
             || (contains(github.event.head_commit.message, '[test-orchard-native-verify-fixed]')
@@ -36,6 +39,7 @@ jobs:
             native-fixed) features=(--features native-fixed-verify) ;;
             wasm-fixed) features=(--features wasm-fixed-verify) ;;
             native-and-wasm-fixed) features=(--features native-fixed-verify,wasm-fixed-verify) ;;
+            historical-transports) features=(--features historical-transports) ;;
             *) echo 'Invalid Orchard verification mode' >&2; exit 1 ;;
           esac
           reference_manifest="$(
@@ -54,10 +58,23 @@ jobs:
           print(orchard["manifest_path"])
           '
           )"
-          if [[ "$ORCHARD_VERIFY_MODE" == wasm-fixed || "$ORCHARD_VERIFY_MODE" == native-and-wasm-fixed ]]; then
+          if [[ "$ORCHARD_VERIFY_MODE" == wasm-fixed || "$ORCHARD_VERIFY_MODE" == native-and-wasm-fixed || "$ORCHARD_VERIFY_MODE" == historical-transports ]]; then
             run_dir="$(mktemp -d "$RUNNER_TEMP/orchard-fixed-wasm.XXXXXXXX")"
             trap 'rm -rf -- "$run_dir"' EXIT
-            bash ../wasm-verify/prepare-node.sh "$run_dir/wasm"
+            prepare_args=()
+            if [[ "$ORCHARD_VERIFY_MODE" == historical-transports ]]; then
+              # Confirm the shared typed rejection before invoking either create wrapper.
+              if ! cargo +stable test --locked --release "${features[@]}" --test historical \
+                test2_archived_proof_verifies_and_historical_proving_is_blocked -- --exact --nocapture \
+                > "$run_dir/typed.stdout" 2> "$run_dir/typed.stderr" ||
+                ! grep -Fxq 'Rejected historical Orchard proving before any RNG draw' "$run_dir/typed.stdout" ||
+                ! grep -Eq '^test result: ok[.] 1 passed; 0 failed;' "$run_dir/typed.stdout"; then
+                echo 'Historical Orchard typed verify-only gate failed' >&2
+                exit 1
+              fi
+              prepare_args=(--historical)
+            fi
+            bash ../wasm-verify/prepare-node.sh "$run_dir/wasm" "${prepare_args[@]}"
             export ORCHARD_WASM_VERIFY_MODULE="$run_dir/wasm/glue/orchard_wasm_verify.js"
             cargo +stable run --locked --release "${features[@]}" -- "$reference_manifest" > "$run_dir/stdout"
           else
@@ -79,6 +96,14 @@ jobs:
             expected+=$'\n''Verified pinned fixed Orchard proof and input guards through WASM'
             if ! printf '%s\n' "$expected" | cmp -s "$run_dir/stdout" -; then
               echo 'Unexpected fixed Orchard WASM verification markers' >&2
+              exit 1
+            fi
+            cat "$run_dir/stdout"
+          elif [[ "$ORCHARD_VERIFY_MODE" == historical-transports ]]; then
+            expected+=$'\n''Verified pinned historical Orchard proof and verify-only guard through native C ABI'
+            expected+=$'\n''Verified pinned historical Orchard proof and verify-only guard through WASM'
+            if ! printf '%s\n' "$expected" | cmp -s "$run_dir/stdout" -; then
+              echo 'Unexpected historical Orchard transport markers' >&2
               exit 1
             fi
             cat "$run_dir/stdout"

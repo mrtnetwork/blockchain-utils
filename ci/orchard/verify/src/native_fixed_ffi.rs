@@ -149,3 +149,126 @@ pub unsafe extern "C" fn bu_orchard_verify_proof(
         Err(e) => err(e),
     }
 }
+
+#[cfg(feature = "historical-transports")]
+use bu_halo2::orchard_halo2::bridge::{CIRCUIT_BLOB_LEN, SEED_LEN};
+#[cfg(feature = "historical-transports")]
+pub const BU_ORCHARD_INPUT_LEN: usize = CIRCUIT_BLOB_LEN;
+#[cfg(feature = "historical-transports")]
+pub const BU_ORCHARD_ERR_PROVE: i32 = OrchardError::ProveFailed as i32;
+
+#[cfg(feature = "historical-transports")]
+/// Prove N Actions.
+///
+/// - `inputs`: `n * BU_ORCHARD_INPUT_LEN` packed circuit blobs
+/// - `instances`: `n * BU_ORCHARD_INSTANCE_LEN` instance limbs (10-wide)
+/// - `version` / `disable_cross_address`: must match the pk handle's version;
+///   flag applies only to version 2 (strict, else `BU_ORCHARD_ERR_PARSE`)
+/// - `seed`: 32 fresh blinding-seed bytes (caller CSPRNG; fixed seeds only for tests)
+/// - `out_proof` / `out_proof_len`: caller buffer; on entry `*out_proof_len` = capacity;
+///   on success set to written length. A null or short buffer is handled after proving.
+///   The call returns `BU_ORCHARD_ERR_LENGTH` and stores the required size in `*out_proof_len`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+/// # Safety
+/// A non-null `pk` must be a live Orchard key from this library. Non-null input buffers
+/// must be readable for their documented lengths. A non-null `out_proof_len` must be
+/// aligned, initialized, and writable. A non-null `out_proof` must be writable for the
+/// declared capacity. The output buffer and length slot must be disjoint from each
+/// other and from the key and input buffers.
+pub unsafe extern "C" fn bu_orchard_create_proof(
+    pk: *const BuOrchardPk,
+    inputs: *const u8,
+    inputs_len: usize,
+    instances: *const u8,
+    instances_len: usize,
+    version: u32,
+    disable_cross_address: u32,
+    seed: *const u8,
+    out_proof: *mut u8,
+    out_proof_len: *mut usize,
+) -> i32 {
+    if pk.is_null() || out_proof_len.is_null() {
+        return BU_ORCHARD_ERR_NULL;
+    }
+    match prove_actions(
+        pk,
+        inputs,
+        inputs_len,
+        instances,
+        instances_len,
+        version,
+        disable_cross_address,
+        seed,
+        SEED_LEN,
+    ) {
+        Ok(proof) => copy_proof(&proof, out_proof, out_proof_len),
+        Err(error) => err(error),
+    }
+}
+
+// The caller has checked the output slot and key pointer. The key and supplied
+// input storage must stay live and readable through the call.
+#[cfg(feature = "historical-transports")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn prove_actions(
+    pk: *const BuOrchardPk,
+    inputs: *const u8,
+    inputs_len: usize,
+    instances: *const u8,
+    instances_len: usize,
+    version: u32,
+    disable_cross_address: u32,
+    seed: *const u8,
+    seed_len: usize,
+) -> Result<Vec<u8>, OrchardError> {
+    if inputs_len == 0 || inputs.is_null() {
+        return Err(OrchardError::InvalidLength);
+    }
+    if !inputs_len.is_multiple_of(BU_ORCHARD_INPUT_LEN) {
+        return Err(OrchardError::InvalidLength);
+    }
+    if seed.is_null() {
+        return Err(OrchardError::Null);
+    }
+    if seed_len != SEED_LEN {
+        return Err(OrchardError::InvalidLength);
+    }
+    let v = bridge::parse_version(version)?;
+    if v != (*pk).version {
+        return Err(OrchardError::InvalidEncoding);
+    }
+    let flag = parse_flag(disable_cross_address).ok_or(OrchardError::InvalidEncoding)?;
+    // Strict: the flag applies only to NU6.3.
+    if flag && version != 2 {
+        return Err(OrchardError::InvalidEncoding);
+    }
+    let n = inputs_len / BU_ORCHARD_INPUT_LEN;
+    if instances.is_null() && n > 0 {
+        return Err(OrchardError::Null);
+    }
+    if n.checked_mul(BU_ORCHARD_INSTANCE_LEN) != Some(instances_len)
+        || inputs_len > isize::MAX as usize
+        || instances_len > isize::MAX as usize
+    {
+        return Err(OrchardError::InvalidLength);
+    }
+    let circuits = core::slice::from_raw_parts(inputs, inputs_len);
+    let inst_bytes = core::slice::from_raw_parts(instances, instances_len);
+    let mut seed_arr = [0u8; SEED_LEN];
+    seed_arr.copy_from_slice(core::slice::from_raw_parts(seed, SEED_LEN));
+    let parsed_inst = bridge::parse_instances(inst_bytes, v, flag)?;
+    bridge::create_proof(&(*pk).prover, circuits, &seed_arr, v, parsed_inst)
+}
+
+#[cfg(feature = "historical-transports")]
+unsafe fn copy_proof(proof: &[u8], out_proof: *mut u8, out_proof_len: *mut usize) -> i32 {
+    let need = proof.len();
+    if out_proof.is_null() || *out_proof_len < need {
+        *out_proof_len = need;
+        return BU_ORCHARD_ERR_LENGTH;
+    }
+    core::ptr::copy_nonoverlapping(proof.as_ptr(), out_proof, need);
+    *out_proof_len = need;
+    BU_ORCHARD_OK
+}

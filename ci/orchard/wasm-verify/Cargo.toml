@@ -18,3 +18,4 @@ wasm-bindgen = { version = "=0.2.92", optional = true, default-features = false 
 default = []
 wasm = ["bu-halo2/std", "dep:wasm-bindgen", "wasm-bindgen/std"]
 orchard-halo2 = ["bu-halo2/orchard-halo2"]
+historical-create-check = ["bu-halo2/native-prove-oracle"]

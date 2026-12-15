@@ -108,3 +108,46 @@ pub fn orchard_verify_proof(
         bridge::verify_proof(pk, &proof_bytes, &parsed_inst).map_err(err_code)
     })
 }
+
+#[cfg(feature = "historical-create-check")]
+use bu_halo2::orchard_halo2::bridge::{CIRCUIT_BLOB_LEN, SEED_LEN};
+
+#[cfg(feature = "historical-create-check")]
+/// Prove N Actions from `n * 1716` circuit blobs + `n * 320` instance limbs
+/// with a 32-byte blinding `seed`; returns proof bytes.
+#[wasm_bindgen(js_name = orchardCreateProof)]
+pub fn orchard_create_proof(
+    handle: u32,
+    inputs: &[u8],
+    instances: &[u8],
+    version: u32,
+    disable_cross_address: u32,
+    seed: &[u8],
+) -> Result<Vec<u8>, JsValue> {
+    let v = bridge::parse_version(version).map_err(err_code)?;
+    let flag = parse_flag(disable_cross_address).ok_or_else(|| JsValue::from_str("bad flag"))?;
+    if flag && version != 2 {
+        return Err(JsValue::from_str("bad flag"));
+    }
+    let circuits = copy(inputs);
+    if circuits.is_empty() || circuits.len() % CIRCUIT_BLOB_LEN != 0 {
+        return Err(JsValue::from_str("bad inputs length"));
+    }
+    let n = circuits.len() / CIRCUIT_BLOB_LEN;
+    let inst_bytes = copy(instances);
+    if inst_bytes.len() != n * INSTANCE_BLOB_LEN {
+        return Err(JsValue::from_str("bad instances length"));
+    }
+    if seed.len() != SEED_LEN {
+        return Err(JsValue::from_str("bad seed length"));
+    }
+    let mut seed_arr = [0u8; SEED_LEN];
+    seed_arr.copy_from_slice(seed);
+    let parsed_inst = bridge::parse_instances(&inst_bytes, v, flag).map_err(err_code)?;
+    with_pk_version(handle, |pk, kv| {
+        if v != kv {
+            return Err(JsValue::from_str("version mismatch"));
+        }
+        bridge::create_proof(pk, &circuits, &seed_arr, v, parsed_inst).map_err(err_code)
+    })
+}

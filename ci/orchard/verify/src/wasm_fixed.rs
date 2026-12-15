@@ -12,12 +12,45 @@ use bu_halo2::orchard_halo2::bridge::{INSTANCE_BLOB_LEN, PROOF_LEN};
 use group::ff::PrimeField;
 use pasta_curves::pallas;
 
+#[cfg(feature = "wasm-fixed-verify")]
 pub(crate) const MARKER: &str = "Verified pinned fixed Orchard proof and input guards through WASM";
 
+#[cfg(feature = "wasm-fixed-verify")]
 pub(crate) fn verify(proof: &[u8], instance: &[u8; INSTANCE_BLOB_LEN]) -> Result<()> {
-    ensure!(proof.len() == PROOF_LEN, "wrong fixed Orchard proof width");
+    verify_fixture(proof, instance, b"OAV1", None, &[], MARKER)
+}
+
+#[cfg(feature = "historical-transports")]
+pub(crate) const HISTORICAL_MARKER: &str =
+    "Verified pinned historical Orchard proof and verify-only guard through WASM";
+
+#[cfg(feature = "historical-transports")]
+pub(crate) fn verify_historical(
+    proof: &[u8],
+    instance: &[u8; INSTANCE_BLOB_LEN],
+    packet: &[u8; bu_halo2::orchard_halo2::bridge::CIRCUIT_BLOB_LEN],
+) -> Result<()> {
+    verify_fixture(
+        proof,
+        instance,
+        b"OHV1",
+        Some(packet),
+        &["--historical"],
+        HISTORICAL_MARKER,
+    )
+}
+
+fn verify_fixture(
+    proof: &[u8],
+    instance: &[u8; INSTANCE_BLOB_LEN],
+    frame: &[u8; 4],
+    packet: Option<&[u8]>,
+    args: &[&str],
+    marker: &str,
+) -> Result<()> {
+    ensure!(proof.len() == PROOF_LEN, "wrong Orchard proof width");
     let anchor = Option::<pallas::Base>::from(pallas::Base::from_repr(instance[..32].try_into()?))
-        .context("noncanonical fixed Orchard anchor")?;
+        .context("noncanonical Orchard anchor")?;
     let changed_anchor = (anchor + pallas::Base::from(1)).to_repr();
     let glue = env::var_os("ORCHARD_WASM_VERIFY_MODULE")
         .context("set ORCHARD_WASM_VERIFY_MODULE to the generated Node module")?;
@@ -26,17 +59,19 @@ pub(crate) fn verify(proof: &[u8], instance: &[u8; INSTANCE_BLOB_LEN]) -> Result
         .args(["--kill-after=5s", "300s", "node"])
         .arg(script)
         .arg(glue)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .context("start bounded Orchard WASM verifier")?;
     let written = {
         let mut stdin = child.stdin.take().expect("piped verifier input");
-        [b"OAV1".as_slice(), proof, instance, &changed_anchor]
-            .iter()
+        [frame.as_slice(), proof, instance, &changed_anchor]
+            .into_iter()
+            .chain(packet)
             .try_for_each(|part| stdin.write_all(part))
     };
-    let expected = format!("{MARKER}\n");
+    let expected = format!("{marker}\n");
     let mut output = Vec::with_capacity(expected.len() + 1);
     let read = child
         .stdout
@@ -49,7 +84,7 @@ pub(crate) fn verify(proof: &[u8], instance: &[u8; INSTANCE_BLOB_LEN]) -> Result
         status.success(),
         "Orchard WASM verifier exited with {status}"
     );
-    written.context("send fixed Orchard public fixture")?;
+    written.context("send Orchard public fixture")?;
     read.context("read Orchard WASM completion marker")?;
     ensure!(
         output == expected.as_bytes(),

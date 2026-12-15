@@ -11,20 +11,21 @@ use super::native_fixed_ffi::{
     BU_ORCHARD_OK,
 };
 
+#[cfg(feature = "native-fixed-verify")]
 const FIXED: u32 = 1;
 
 struct Key(NonNull<BuOrchardPk>);
 
 impl Key {
-    fn fixed() -> Result<Self> {
+    fn new(version: u32) -> Result<Self> {
         let mut raw = null_mut();
         expect_status(
-            unsafe { bu_orchard_pk_new_for_version(&mut raw, FIXED) },
+            unsafe { bu_orchard_pk_new_for_version(&mut raw, version) },
             BU_ORCHARD_OK,
-            "build fixed Orchard key",
+            "build Orchard verification key",
         )?;
         Ok(Self(
-            NonNull::new(raw).context("missing fixed Orchard key")?,
+            NonNull::new(raw).context("missing Orchard verification key")?,
         ))
     }
 
@@ -57,10 +58,19 @@ fn expect_status(actual: i32, expected: i32, check: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "native-fixed-verify")]
 pub(crate) fn verify(proof: &[u8], instance: &[u8; INSTANCE_BLOB_LEN]) -> Result<()> {
-    ensure!(proof.len() == PROOF_LEN, "wrong fixed Orchard proof width");
+    verify_version(proof, instance, FIXED).map(drop)
+}
+
+fn verify_version(
+    proof: &[u8],
+    instance: &[u8; INSTANCE_BLOB_LEN],
+    wire_version: u32,
+) -> Result<Key> {
+    ensure!(proof.len() == PROOF_LEN, "wrong Orchard proof width");
     expect_status(
-        unsafe { bu_orchard_pk_new_for_version(null_mut(), FIXED) },
+        unsafe { bu_orchard_pk_new_for_version(null_mut(), wire_version) },
         BU_ORCHARD_ERR_NULL,
         "missing Orchard key output",
     )?;
@@ -75,34 +85,34 @@ pub(crate) fn verify(proof: &[u8], instance: &[u8; INSTANCE_BLOB_LEN]) -> Result
         "unknown version changed the Orchard key output"
     );
 
-    let key = Key::fixed()?;
+    let key = Key::new(wire_version)?;
     expect_status(
-        key.verify(proof, instance, FIXED, 0),
+        key.verify(proof, instance, wire_version, 0),
         BU_ORCHARD_OK,
-        "verify official fixed Orchard proof",
+        "verify official Orchard proof",
     )?;
 
     let mut changed = *instance;
     let anchor = Option::<pallas::Base>::from(pallas::Base::from_repr(changed[..32].try_into()?))
-        .context("noncanonical fixed Orchard anchor")?;
+        .context("noncanonical Orchard anchor")?;
     changed[..32].copy_from_slice(&(anchor + pallas::Base::from(1)).to_repr());
     expect_status(
-        key.verify(proof, &changed, FIXED, 0),
+        key.verify(proof, &changed, wire_version, 0),
         BU_ORCHARD_ERR_VERIFY,
         "reject changed canonical Orchard anchor",
     )?;
 
     changed[..32].fill(0xff);
     expect_status(
-        key.verify(proof, &changed, FIXED, 0),
+        key.verify(proof, &changed, wire_version, 0),
         BU_ORCHARD_ERR_PARSE,
         "noncanonical Orchard anchor",
     )?;
     for (version, flag, check) in [
         (2, 0, "wrong Orchard key version"),
         (3, 0, "unknown Orchard wire version"),
-        (FIXED, 1, "cross-address flag on fixed Orchard key"),
-        (FIXED, 2, "nonboolean Orchard flag"),
+        (wire_version, 1, "cross-address flag on fixed Orchard key"),
+        (wire_version, 2, "nonboolean Orchard flag"),
     ] {
         expect_status(
             key.verify(proof, instance, version, flag),
@@ -124,7 +134,7 @@ pub(crate) fn verify(proof: &[u8], instance: &[u8; INSTANCE_BLOB_LEN]) -> Result
         ),
     ] {
         expect_status(
-            key.verify(proof, instance, FIXED, 0),
+            key.verify(proof, instance, wire_version, 0),
             BU_ORCHARD_ERR_LENGTH,
             check,
         )?;
@@ -158,13 +168,95 @@ pub(crate) fn verify(proof: &[u8], instance: &[u8; INSTANCE_BLOB_LEN]) -> Result
                     proof.len(),
                     instance_ptr,
                     instance.len(),
-                    FIXED,
+                    wire_version,
                     0,
                 )
             },
             BU_ORCHARD_ERR_NULL,
             check,
         )?;
+    }
+    Ok(key)
+}
+
+#[cfg(feature = "historical-transports")]
+pub(crate) fn verify_historical(
+    proof: &[u8],
+    instance: &[u8; INSTANCE_BLOB_LEN],
+    packet: &[u8; bu_halo2::orchard_halo2::bridge::CIRCUIT_BLOB_LEN],
+) -> Result<()> {
+    use super::native_fixed_ffi::{bu_orchard_create_proof, BU_ORCHARD_ERR_PROVE};
+    use bu_halo2::orchard_halo2::bridge::{CIRCUIT_BLOB_LEN, SEED_LEN};
+
+    let key = verify_version(proof, instance, 0)?;
+    let seed = [0x5d; SEED_LEN];
+    let sentinel = [0xa5; PROOF_LEN];
+    let mut output = sentinel;
+    let mut output_len = output.len();
+    for (circuit_len, instance_len, version, flag, expected, check) in [
+        (
+            CIRCUIT_BLOB_LEN - 1,
+            INSTANCE_BLOB_LEN,
+            0,
+            0,
+            BU_ORCHARD_ERR_LENGTH,
+            "short circuit",
+        ),
+        (
+            CIRCUIT_BLOB_LEN,
+            INSTANCE_BLOB_LEN - 1,
+            0,
+            0,
+            BU_ORCHARD_ERR_LENGTH,
+            "short instance",
+        ),
+        (
+            CIRCUIT_BLOB_LEN,
+            INSTANCE_BLOB_LEN,
+            1,
+            0,
+            BU_ORCHARD_ERR_PARSE,
+            "mismatched key version",
+        ),
+        (
+            CIRCUIT_BLOB_LEN,
+            INSTANCE_BLOB_LEN,
+            0,
+            1,
+            BU_ORCHARD_ERR_PARSE,
+            "historical flag",
+        ),
+        (
+            CIRCUIT_BLOB_LEN,
+            INSTANCE_BLOB_LEN,
+            0,
+            0,
+            BU_ORCHARD_ERR_PROVE,
+            "historical verify-only",
+        ),
+    ] {
+        expect_status(
+            unsafe {
+                bu_orchard_create_proof(
+                    key.0.as_ptr(),
+                    packet.as_ptr(),
+                    circuit_len,
+                    instance.as_ptr(),
+                    instance_len,
+                    version,
+                    flag,
+                    seed.as_ptr(),
+                    output.as_mut_ptr(),
+                    &mut output_len,
+                )
+            },
+            expected,
+            check,
+        )?;
+        ensure!(
+            output == sentinel && output_len == output.len(),
+            "historical create changed output storage"
+        );
     }
     Ok(())
 }

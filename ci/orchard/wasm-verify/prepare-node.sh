@@ -1,11 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 1 || ${1:-} != /* ]]; then
+if (( $# < 1 || $# > 2 )) || [[ ${1:-} != /* ]]; then
   echo 'Supply an absolute temporary build directory for the Orchard WASM verifier' >&2
   exit 1
 fi
 build_dir="$1"
+features=wasm,orchard-halo2
+smoke=--smoke
+marker='Verified generated Orchard WASM verification exports and guards'
+if [[ $# == 2 ]]; then
+  if [[ "$2" != --historical ]]; then
+    echo 'Invalid Orchard WASM verifier mode' >&2
+    exit 1
+  fi
+  features+=,historical-create-check
+  smoke=--smoke-historical
+  marker='Verified generated historical Orchard WASM exports and guards'
+fi
 source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 node_version="$(node --version)"
@@ -43,13 +55,13 @@ fi
 timeout --kill-after=15s 5m rustup target add --toolchain stable wasm32-unknown-unknown
 timeout --kill-after=15s 10m cargo +stable build --locked --release \
   --manifest-path "$source_dir/Cargo.toml" --target wasm32-unknown-unknown \
-  --target-dir "$build_dir/target" --features wasm,orchard-halo2
+  --target-dir "$build_dir/target" --features "$features"
 timeout --kill-after=5s 30s "$wasm_bindgen" --target nodejs --out-dir "$build_dir/glue" \
   "$build_dir/target/wasm32-unknown-unknown/release/orchard_wasm_verify.wasm"
 
 timeout --kill-after=5s 30s node "$source_dir/verify-fixed.cjs" \
-  "$build_dir/glue/orchard_wasm_verify.js" --smoke > "$build_dir/smoke.stdout"
-if ! printf '%s\n' 'Verified generated Orchard WASM verification exports and guards' \
+  "$build_dir/glue/orchard_wasm_verify.js" "$smoke" > "$build_dir/smoke.stdout"
+if ! printf '%s\n' "$marker" \
   | cmp -s "$build_dir/smoke.stdout" -; then
   echo 'Orchard WASM generated export smoke marker mismatch' >&2
   exit 1
