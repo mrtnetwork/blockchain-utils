@@ -1735,18 +1735,34 @@ impl PallasPoint {
     }
 }
 
-/// Pippenger bucket multi-scalar multiplication (**variable-time** batching).
-/// Same contract as the Vesta version.
-///
-/// # Timing: variable-time, prover-only
-/// Uses only `*_vartime` field/point ops, secret-indexed buckets and
-/// zero-skips. Same sum as the naive loop. Never use with secret scalars;
-/// secret paths must use `CurvePoint::mul` (fixed-window CT).
+/// Legacy variable-time Pippenger MSM over the shared prefix of the slices.
+/// For length checking, use [`try_pippenger_msm_vartime`].
 pub fn pippenger_msm(bases: &[PallasPoint], scalars: &[Scalar]) -> PallasPoint {
     pippenger_msm_vartime(bases, scalars)
 }
 
-/// Variable-time Pippenger core (see [`pippenger_msm`]).
+/// Variable-time Pippenger MSM over equal-length point and scalar slices.
+///
+/// Unequal lengths return [`CurveError::InvalidLength`] before any MSM work.
+/// Two empty slices return the identity.
+///
+/// # Timing
+///
+/// Execution depends on point and scalar values. Secret inputs require a
+/// separate path when timing or memory accesses can be observed.
+pub fn try_pippenger_msm_vartime(
+    bases: &[PallasPoint],
+    scalars: &[Scalar],
+) -> CurveResult<PallasPoint> {
+    if bases.len() != scalars.len() {
+        return Err(CurveError::InvalidLength);
+    }
+    Ok(pippenger_msm_vartime(bases, scalars))
+}
+
+/// Variable-time Pippenger MSM with legacy prefix semantics.
+/// It uses `min(bases.len(), scalars.len())` pairs. See
+/// [`try_pippenger_msm_vartime`] for timing guidance and length checking.
 pub fn pippenger_msm_vartime(bases: &[PallasPoint], scalars: &[Scalar]) -> PallasPoint {
     let n = core::cmp::min(bases.len(), scalars.len());
     if n < 32 {

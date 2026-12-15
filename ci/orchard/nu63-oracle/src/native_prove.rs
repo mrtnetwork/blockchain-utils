@@ -29,7 +29,7 @@ use orchard::{
     note::ExtractedNoteCommitment,
     tree::{MerkleHashOrchard, MerklePath},
     value::ValueCommitTrapdoor,
-    Anchor, Note, Proof,
+    Address, Anchor, Note, Proof,
 };
 use pasta_curves::{arithmetic::CurveExt, pallas};
 use sinsemilla::CommitDomain;
@@ -43,6 +43,7 @@ pub(super) struct Fixture<'a> {
     pub spent: &'a Note,
     pub output: &'a Note,
     pub fvk: &'a FullViewingKey,
+    pub output_fvk: &'a FullViewingKey,
     pub path: &'a MerklePath,
     pub alpha: pallas::Scalar,
     pub rcv: &'a ValueCommitTrapdoor,
@@ -107,39 +108,34 @@ impl NoteCommitment {
     }
 }
 
-fn pack(fixture: &Fixture<'_>, expected: &InstanceLimbs) -> Result<[u8; CIRCUIT_BLOB_LEN]> {
-    let Fixture {
-        spent,
-        output,
-        fvk,
-        path,
-        alpha,
-        rcv,
-    } = *fixture;
-    let recipient = spent.recipient();
+fn checked_recipient_points(
+    address: Address,
+    fvk: &FullViewingKey,
+) -> Result<(pallas::Point, pallas::Point)> {
+    let raw = address.to_raw_address_bytes();
+    let decoded = Option::<Address>::from(Address::from_raw_address_bytes(&raw))
+        .context("invalid fixture address encoding")?;
     ensure!(
-        output.recipient() == recipient
-            && fvk.scope_for_address(&recipient) == Some(Scope::External),
-        "wrong fixture receiver or scope"
+        decoded == address
+            && decoded.to_raw_address_bytes() == raw
+            && fvk.scope_for_address(&decoded) == Some(Scope::External),
+        "fixture address is not canonical under its external viewing key"
     );
-    let address = recipient.to_raw_address_bytes();
-    let (diversifier, pkd_bytes) = address.split_at(11);
+
+    let (diversifier, pkd_bytes) = raw.split_at(11);
     let diversify = pallas::Point::hash_to_curve("z.cash:Orchard-gd");
     let mut gd = diversify(diversifier);
     if bool::from(gd.is_identity()) {
         gd = diversify(&[]);
     }
-    let gd_bytes = gd.to_bytes();
     let pkd = point(pkd_bytes.try_into()?, "pk_d")?;
 
     let fvk_bytes = fvk.to_bytes();
     let [ak_bytes, nk_bytes, rivk_bytes] =
         <[[u8; 32]; 3]>::try_from(fvk_bytes.as_chunks::<32>().0)?;
     let ak = point(&ak_bytes, "ak")?;
-    let (ak_x, ak_y) = affine(ak, "ak")?;
+    let (ak_x, _) = affine(ak, "ak")?;
     ensure!(ak_x == ak_bytes, "wrong fixture ak sign");
-    let nk = Option::<pallas::Base>::from(pallas::Base::from_repr(nk_bytes))
-        .context("invalid fixture nk")?;
     let rivk = Option::<pallas::Scalar>::from(pallas::Scalar::from_repr(rivk_bytes))
         .context("invalid fixture rivk")?;
     let ivk =
@@ -156,9 +152,55 @@ fn pack(fixture: &Fixture<'_>, expected: &InstanceLimbs) -> Result<[u8; CIRCUIT_
     let ivk = Option::<pallas::Scalar>::from(pallas::Scalar::from_repr(ivk_bytes))
         .context("convert fixture ivk to scalar")?;
     ensure!(gd * ivk == pkd, "derived and typed Orchard pk_d differ");
+    Ok((gd, pkd))
+}
 
-    let old = NoteCommitment::derive(spent, &gd_bytes, pkd_bytes.try_into()?)?;
-    let new = NoteCommitment::derive(output, &gd_bytes, pkd_bytes.try_into()?)?;
+fn pack(fixture: &Fixture<'_>, expected: &InstanceLimbs) -> Result<[u8; CIRCUIT_BLOB_LEN]> {
+    let Fixture {
+        spent,
+        output,
+        fvk,
+        output_fvk,
+        path,
+        alpha,
+        rcv,
+    } = *fixture;
+    let spent_recipient = spent.recipient();
+    let output_recipient = output.recipient();
+    let (gd_old, pkd_old) = checked_recipient_points(spent_recipient, fvk)?;
+    let (gd_new, pkd_new) = if DISABLE_CROSS_ADDRESS {
+        ensure!(
+            spent_recipient == output_recipient && fvk == output_fvk,
+            "restricted fixture receivers differ"
+        );
+        (gd_old, pkd_old)
+    } else {
+        ensure!(
+            spent_recipient.to_raw_address_bytes() != output_recipient.to_raw_address_bytes()
+                && fvk != output_fvk
+                && fvk.to_ivk(Scope::External).to_bytes()[32..]
+                    != output_fvk.to_ivk(Scope::External).to_bytes()[32..]
+                && fvk.scope_for_address(&output_recipient).is_none()
+                && output_fvk.scope_for_address(&spent_recipient).is_none(),
+            "cross-address fixture receivers are not independent"
+        );
+        let (gd_new, pkd_new) = checked_recipient_points(output_recipient, output_fvk)?;
+        ensure!(
+            gd_old != gd_new && pkd_old != pkd_new,
+            "cross-address fixture points are not distinct"
+        );
+        (gd_new, pkd_new)
+    };
+
+    let fvk_bytes = fvk.to_bytes();
+    let [ak_bytes, nk_bytes, rivk_bytes] =
+        <[[u8; 32]; 3]>::try_from(fvk_bytes.as_chunks::<32>().0)?;
+    let ak = point(&ak_bytes, "ak")?;
+    let (ak_x, ak_y) = affine(ak, "ak")?;
+    let nk = Option::<pallas::Base>::from(pallas::Base::from_repr(nk_bytes))
+        .context("invalid fixture nk")?;
+    let old = NoteCommitment::derive(spent, &gd_old.to_bytes(), &pkd_old.to_bytes())?;
+    let new = NoteCommitment::derive(output, &gd_new.to_bytes(), &pkd_new.to_bytes())?;
     let (old_x, old_y) = affine(old.point, "spent note commitment")?;
     let (new_x, _) = affine(new.point, "output note commitment")?;
 
@@ -214,13 +256,15 @@ fn pack(fixture: &Fixture<'_>, expected: &InstanceLimbs) -> Result<[u8; CIRCUIT_
                 new_x,
                 one,
                 one,
-                one
+                pallas::Base::from(u64::from(DISABLE_CROSS_ADDRESS)).to_repr()
             ],
         "native witness public fields differ from the official statement"
     );
 
-    let (gd_x, gd_y) = affine(gd, "g_d")?;
-    let (pkd_x, pkd_y) = affine(pkd, "pk_d")?;
+    let (gd_old_x, gd_old_y) = affine(gd_old, "spent g_d")?;
+    let (pkd_old_x, pkd_old_y) = affine(pkd_old, "spent pk_d")?;
+    let (gd_new_x, gd_new_y) = affine(gd_new, "output g_d")?;
+    let (pkd_new_x, pkd_new_y) = affine(pkd_new, "output pk_d")?;
     let mut packed = [0u8; 1716];
     let mut writer = Cursor::new(packed.as_mut_slice());
     for sibling in &siblings {
@@ -228,10 +272,10 @@ fn pack(fixture: &Fixture<'_>, expected: &InstanceLimbs) -> Result<[u8; CIRCUIT_
     }
     for part in [
         pos.to_le_bytes().as_slice(),
-        &gd_x,
-        &gd_y,
-        &pkd_x,
-        &pkd_y,
+        &gd_old_x,
+        &gd_old_y,
+        &pkd_old_x,
+        &pkd_old_y,
         &spent.value().inner().to_le_bytes(),
         &old.rho.to_repr(),
         &old.psi.to_repr(),
@@ -243,10 +287,10 @@ fn pack(fixture: &Fixture<'_>, expected: &InstanceLimbs) -> Result<[u8; CIRCUIT_
         &ak_y,
         &nk_bytes,
         &rivk_bytes,
-        &gd_x,
-        &gd_y,
-        &pkd_x,
-        &pkd_y,
+        &gd_new_x,
+        &gd_new_y,
+        &pkd_new_x,
+        &pkd_new_y,
         &output.value().inner().to_le_bytes(),
         &new.psi.to_repr(),
         &new.rcm.to_repr(),
@@ -281,7 +325,7 @@ pub(super) fn prove(
     );
     ensure!(
         matches!(
-            bridge::parse_instances(wire, version, false),
+            bridge::parse_instances(wire, version, !DISABLE_CROSS_ADDRESS),
             Err(OrchardError::InvalidEncoding)
         ),
         "product parser accepted an inconsistent cross-address flag"

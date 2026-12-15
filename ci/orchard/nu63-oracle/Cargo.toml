@@ -28,3 +28,4 @@ native-prove = [
     "dep:zcash_spec",
 ]
 native-c-prove = ["native-prove"]
+cross-address-native = ["native-prove"]

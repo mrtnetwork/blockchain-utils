@@ -8,8 +8,8 @@
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
-use bu_curves::curve::pallas::pippenger_msm as pallas_pippenger;
-use bu_curves::curve::vesta::pippenger_msm as vesta_pippenger;
+use bu_curves::curve::pallas::try_pippenger_msm_vartime as try_pallas_msm_vartime;
+use bu_curves::curve::vesta::try_pippenger_msm_vartime as try_vesta_msm_vartime;
 use crate::orchard_halo2::error::{Halo2Error, Halo2Result};
 use crate::orchard_halo2::field::{PallasFp, VestaFq};
 
@@ -26,7 +26,7 @@ fn scalar_le_bytes(fe_to_le: &[u8; 32]) -> [u8; 32] {
     b
 }
 
-/// Serial MSM over Pallas: sum(scalar_i * base_i), Pippenger buckets.
+/// Variable-time Pippenger MSM over Pallas.
 /// Scalars live mod q (`VestaFq`); converted once to `pallas::Scalar`.
 pub fn msm_pallas(scalars: &[VestaFq], bases: &[PallasAffine]) -> Halo2Result<PallasProjective> {
     if scalars.len() != bases.len() {
@@ -44,10 +44,11 @@ pub fn msm_pallas(scalars: &[VestaFq], bases: &[PallasAffine]) -> Halo2Result<Pa
             &s.to_le_bytes(),
         ))?);
     }
-    Ok(pallas_pippenger(bases, &sc))
+    try_pallas_msm_vartime(bases, &sc)
+        .map_err(|_| Halo2Error::operation_failed("msm_pallas", "length mismatch"))
 }
 
-/// Serial MSM over Vesta: sum(scalar_i * base_i), Pippenger buckets.
+/// Variable-time Pippenger MSM over Vesta.
 /// Scalars live mod p (`PallasFp`); converted once to `vesta::Scalar`.
 pub fn msm_vesta(scalars: &[PallasFp], bases: &[VestaAffine]) -> Halo2Result<VestaProjective> {
     if scalars.len() != bases.len() {
@@ -62,5 +63,6 @@ pub fn msm_vesta(scalars: &[PallasFp], bases: &[VestaAffine]) -> Halo2Result<Ves
             &s.to_le_bytes(),
         ))?);
     }
-    Ok(vesta_pippenger(bases, &sc))
+    try_vesta_msm_vartime(bases, &sc)
+        .map_err(|_| Halo2Error::operation_failed("msm_vesta", "length mismatch"))
 }

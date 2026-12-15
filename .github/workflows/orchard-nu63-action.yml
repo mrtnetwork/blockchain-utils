@@ -1,4 +1,4 @@
-name: Orchard NU6.3 restricted Action interoperability
+name: Orchard NU6.3 Action interoperability
 
 on:
   push:
@@ -12,20 +12,26 @@ jobs:
     if: >-
       ${{ contains(github.event.head_commit.message, '[test-orchard-nu63-action]')
           || contains(github.event.head_commit.message, '[test-orchard-nu63-native-prove]')
-          || contains(github.event.head_commit.message, '[test-orchard-nu63-c-result]') }}
+          || contains(github.event.head_commit.message, '[test-orchard-nu63-c-result]')
+          || contains(github.event.head_commit.message, '[test-orchard-nu63-cross-address]') }}
     env:
       ORCHARD_NU63_ACTION_MODE: >-
         ${{ contains(github.event.head_commit.message, '[test-orchard-nu63-c-result]')
             && 'native-c-prove'
             || (contains(github.event.head_commit.message, '[test-orchard-nu63-native-prove]')
-                && 'native-prove' || 'official') }}
+                && 'native-prove')
+            || (contains(github.event.head_commit.message, '[test-orchard-nu63-action]')
+                && 'official')
+            || (contains(github.event.head_commit.message, '[test-orchard-nu63-cross-address]')
+                && 'cross-address-native')
+            || 'official' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Prove and verify a synthetic restricted Action
+      - name: Prove and verify a synthetic Action
         working-directory: ci/orchard/nu63-oracle
         shell: bash
         run: |
@@ -34,6 +40,7 @@ jobs:
             official) features=() ;;
             native-prove) features=(--features native-prove) ;;
             native-c-prove) features=(--features native-c-prove) ;;
+            cross-address-native) features=(--features cross-address-native) ;;
             *) echo 'Invalid Orchard NU6.3 Action mode' >&2; exit 1 ;;
           esac
           run_dir="$(mktemp -d "$RUNNER_TEMP/orchard-nu63-action.XXXXXXXX")"
@@ -41,16 +48,26 @@ jobs:
           export CARGO_TARGET_DIR="$run_dir/target"
           stdout="$run_dir/stdout"
           if ! cargo +stable run --locked --release "${features[@]}" > "$stdout" 2> "$run_dir/stderr"; then
-            echo 'Orchard NU6.3 restricted Action check failed' >&2
+            echo 'Orchard NU6.3 Action check failed' >&2
             exit 1
           fi
           expected="$run_dir/expected"
-          cat > "$expected" <<'EXPECTED'
+          if [[ "$ORCHARD_NU63_ACTION_MODE" == cross-address-native ]]; then
+            cat > "$expected" <<'EXPECTED'
+          Validated two distinct external recipients under the Ironwood V3 selector
+          Matched 10 canonical Orchard NU6.3 instance limbs for one cross-address-enabled Action
+          EXPECTED
+          else
+            cat > "$expected" <<'EXPECTED'
           Matched 10 canonical Orchard NU6.3 instance limbs for one restricted Action
+          EXPECTED
+          fi
+          cat >> "$expected" <<'EXPECTED'
           Verified one 4,992-byte Orchard NU6.3 proof with official and product verifiers
           Rejected the Orchard NU6.3 proof with a changed canonical anchor
           EXPECTED
-          if [[ "$ORCHARD_NU63_ACTION_MODE" == native-prove ]]; then
+          if [[ "$ORCHARD_NU63_ACTION_MODE" == native-prove ||
+                "$ORCHARD_NU63_ACTION_MODE" == cross-address-native ]]; then
             cat >> "$expected" <<'EXPECTED'
           Matched one 1,716-byte Orchard NU6.3 witness to its canonical 320-byte statement and checked codec guards
           Verified one 4,992-byte native Orchard NU6.3 proof with product and official verifiers
@@ -66,7 +83,7 @@ jobs:
           EXPECTED
           fi
           if ! cmp -s "$stdout" "$expected"; then
-            echo 'Unexpected Orchard NU6.3 restricted Action markers' >&2
+            echo 'Unexpected Orchard NU6.3 Action markers' >&2
             exit 1
           fi
           cat "$stdout"
