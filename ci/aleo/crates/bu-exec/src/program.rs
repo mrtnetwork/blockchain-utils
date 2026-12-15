@@ -412,9 +412,38 @@ fn split_register_field(token: &str) -> Option<(u32, String)> {
     Some((n, field.to_string()))
 }
 
+fn parse_field_value(source: &str) -> Option<Fr> {
+    let negative = source.starts_with('-');
+    let magnitude = source.strip_prefix('-').unwrap_or(source);
+    let mut digits = magnitude
+        .bytes()
+        .filter(|&byte| byte != b'_')
+        .map(|byte| char::from(byte).to_digit(10).map(u64::from));
+    let first = digits.next()??;
+    if magnitude.starts_with('_') || (first == 0 && digits.clone().next().is_some()) {
+        // Preserve the historical unsigned spellings within the u64 range.
+        if negative {
+            return None;
+        }
+        return digits
+            .try_fold(first, |value, digit| {
+                value.checked_mul(10)?.checked_add(digit?)
+            })
+            .map(Fr::from_u64);
+    }
+    let ten = Fr::from_u64(10);
+    let value = digits.try_fold(Fr::from_u64(first), |value, digit| {
+        Some(value.mul(&ten).add(&Fr::from_u64(digit?)))
+    })?;
+    Some(if negative { value.neg() } else { value })
+}
+
 fn parse_number_literal(token: &str) -> Option<Literal> {
     let suffix_at = token.find(|c: char| c.is_ascii_alphabetic())?;
     let (digits, suffix) = token.split_at(suffix_at);
+    if suffix == "field" {
+        return parse_field_value(digits).map(Literal::Field);
+    }
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit() || b == b'_') {
         return None;
     }
@@ -425,7 +454,6 @@ fn parse_number_literal(token: &str) -> Option<Literal> {
         "u16" => Some(Literal::U16(value)),
         "u32" => Some(Literal::U32(value)),
         "u64" => Some(Literal::U64(value)),
-        "field" => Some(Literal::Field(Fr::from_u64(value))),
         _ => None,
     }
 }
