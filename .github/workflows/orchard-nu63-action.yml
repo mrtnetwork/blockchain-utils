@@ -11,11 +11,14 @@ jobs:
   orchard-nu63-action:
     if: >-
       ${{ contains(github.event.head_commit.message, '[test-orchard-nu63-action]')
-          || contains(github.event.head_commit.message, '[test-orchard-nu63-native-prove]') }}
+          || contains(github.event.head_commit.message, '[test-orchard-nu63-native-prove]')
+          || contains(github.event.head_commit.message, '[test-orchard-nu63-c-result]') }}
     env:
       ORCHARD_NU63_ACTION_MODE: >-
-        ${{ contains(github.event.head_commit.message, '[test-orchard-nu63-native-prove]')
-            && 'native-prove' || 'official' }}
+        ${{ contains(github.event.head_commit.message, '[test-orchard-nu63-c-result]')
+            && 'native-c-prove'
+            || (contains(github.event.head_commit.message, '[test-orchard-nu63-native-prove]')
+                && 'native-prove' || 'official') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -30,6 +33,7 @@ jobs:
           case "$ORCHARD_NU63_ACTION_MODE" in
             official) features=() ;;
             native-prove) features=(--features native-prove) ;;
+            native-c-prove) features=(--features native-c-prove) ;;
             *) echo 'Invalid Orchard NU6.3 Action mode' >&2; exit 1 ;;
           esac
           run_dir="$(mktemp -d "$RUNNER_TEMP/orchard-nu63-action.XXXXXXXX")"
@@ -51,6 +55,14 @@ jobs:
           Matched one 1,716-byte Orchard NU6.3 witness to its canonical 320-byte statement and checked codec guards
           Verified one 4,992-byte native Orchard NU6.3 proof with product and official verifiers
           Rejected the native Orchard NU6.3 proof with a changed canonical anchor
+          EXPECTED
+          fi
+          if [[ "$ORCHARD_NU63_ACTION_MODE" == native-c-prove ]]; then
+            cat >> "$expected" <<'EXPECTED'
+          Matched one 1,716-byte Orchard NU6.3 witness to its canonical 320-byte statement and checked codec guards
+          Copied the owned Orchard NU6.3 C proof after freeing its proving key
+          Verified the Orchard NU6.3 C proof with product and official verifiers
+          Rejected the Orchard NU6.3 C proof with a changed canonical anchor
           EXPECTED
           fi
           if ! cmp -s "$stdout" "$expected"; then

@@ -27,3 +27,4 @@ native-prove = [
     "dep:sinsemilla",
     "dep:zcash_spec",
 ]
+native-c-prove = ["native-prove"]

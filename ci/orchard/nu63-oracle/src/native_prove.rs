@@ -1,11 +1,19 @@
+#[cfg(feature = "native-c-prove")]
+#[path = "native_c_result.rs"]
+mod native_c_result;
+
 use std::{
     io::{Cursor, Write},
     slice,
 };
 
 use anyhow::{anyhow, ensure, Context, Result};
+#[cfg(not(feature = "native-c-prove"))]
+use bu_halo2::orchard_halo2::bridge::{PROOF_LEN, SEED_LEN};
+#[cfg(feature = "native-c-prove")]
+use bu_halo2::orchard_halo2::{bridge::CIRCUIT_K, crypto_context::DefaultCryptoContext};
 use bu_halo2::orchard_halo2::{
-    bridge::{self, CIRCUIT_BLOB_LEN, PROOF_LEN, SEED_LEN},
+    bridge::{self, CIRCUIT_BLOB_LEN},
     error::OrchardError,
     orchard::circuit::OrchardProtocolVersion,
     orchard::verifier::{DefaultOrchardVerifier, OrchardBatchVerifyProofInputs},
@@ -288,19 +296,29 @@ pub(super) fn prove(
         "product parser accepted a noncanonical public limb"
     );
 
-    let columns = bridge::parse_instances(wire, version, DISABLE_CROSS_ADDRESS)
-        .map_err(|error| anyhow!("native instance parser: {error:?}"))?;
-    let prover =
-        bridge::build_prover(version).map_err(|error| anyhow!("native prover build: {error:?}"))?;
-    // A distinct fixed seed keeps this synthetic proof reproducible.
-    let seed: [u8; SEED_LEN] = [0x7e; 32];
-    let bytes = bridge::create_proof(&prover, &packet, &seed, version, columns)
-        .map_err(|error| anyhow!("native proof creation: {error:?}"))?;
-    ensure!(
-        bytes.len() == PROOF_LEN && bytes.len() == 4992,
-        "wrong native proof width"
-    );
-    Ok((Proof::new(bytes), prover.to_verifier()))
+    #[cfg(feature = "native-c-prove")]
+    {
+        let bytes = native_c_result::prove_once(&packet, wire)?;
+        let verifier = DefaultOrchardVerifier::build(&DefaultCryptoContext, version, CIRCUIT_K)
+            .map_err(|error| anyhow!("build product verifier: {error:?}"))?;
+        Ok((Proof::new(bytes), verifier))
+    }
+    #[cfg(not(feature = "native-c-prove"))]
+    {
+        let columns = bridge::parse_instances(wire, version, DISABLE_CROSS_ADDRESS)
+            .map_err(|error| anyhow!("native instance parser: {error:?}"))?;
+        let prover = bridge::build_prover(version)
+            .map_err(|error| anyhow!("native prover build: {error:?}"))?;
+        // A distinct fixed seed keeps this synthetic proof reproducible.
+        let seed: [u8; SEED_LEN] = [0x7e; 32];
+        let bytes = bridge::create_proof(&prover, &packet, &seed, version, columns)
+            .map_err(|error| anyhow!("native proof creation: {error:?}"))?;
+        ensure!(
+            bytes.len() == PROOF_LEN && bytes.len() == 4992,
+            "wrong native proof width"
+        );
+        Ok((Proof::new(bytes), prover.to_verifier()))
+    }
 }
 
 pub(super) fn verify_reference(
@@ -350,8 +368,17 @@ pub(super) fn verify_product(
 
 pub(super) fn print_markers() {
     println!("Matched one 1,716-byte Orchard NU6.3 witness to its canonical 320-byte statement and checked codec guards");
-    println!(
-        "Verified one 4,992-byte native Orchard NU6.3 proof with product and official verifiers"
-    );
-    println!("Rejected the native Orchard NU6.3 proof with a changed canonical anchor");
+    #[cfg(not(feature = "native-c-prove"))]
+    {
+        println!(
+            "Verified one 4,992-byte native Orchard NU6.3 proof with product and official verifiers"
+        );
+        println!("Rejected the native Orchard NU6.3 proof with a changed canonical anchor");
+    }
+    #[cfg(feature = "native-c-prove")]
+    {
+        println!("Copied the owned Orchard NU6.3 C proof after freeing its proving key");
+        println!("Verified the Orchard NU6.3 C proof with product and official verifiers");
+        println!("Rejected the Orchard NU6.3 C proof with a changed canonical anchor");
+    }
 }
