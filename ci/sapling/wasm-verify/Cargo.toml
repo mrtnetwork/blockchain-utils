@@ -11,6 +11,8 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+bu-core = { path = "../crates/bu-core", default-features = false, optional = true }
+bu-curves = { path = "../crates/bu-curves", default-features = false, optional = true }
 bu-groth16 = { path = "../crates/bu-groth16", default-features = false }
 bu-zcash = { path = "../crates/bu-zcash", default-features = false }
 wasm-bindgen = { version = "=0.2.92", optional = true, default-features = false }
@@ -21,3 +23,4 @@ wasm = ["bu-groth16/std", "bu-zcash/std", "dep:wasm-bindgen", "wasm-bindgen/std"
 groth16-prover = ["bu-groth16/groth16-prover", "bu-zcash/groth16-prover"]
 zcash-sapling = ["groth16-prover", "bu-zcash/zcash-sapling"]
 published-setter = ["bu-zcash/published-sapling-loader"]
+output-prove = ["published-setter", "dep:bu-core", "dep:bu-curves", "bu-zcash/native-prove-abi"]

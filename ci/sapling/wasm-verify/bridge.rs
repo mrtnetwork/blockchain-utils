@@ -1,9 +1,10 @@
 //! Bounded job-local transport to the compiled WASM proof verifier.
 
-use std::env;
-use std::io::{Error, ErrorKind, Read, Result, Write};
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::io::{Error, ErrorKind, Result};
+use std::process::Command;
+
+#[path = "process.rs"]
+mod process;
 
 const PROOF_BYTES: usize = 192;
 const FIELD_BYTES: usize = 32;
@@ -53,17 +54,7 @@ fn verify_with_setter<const N: usize>(
             "WASM verifier parameter length mismatch",
         ));
     }
-    let glue = env::var_os("SAPLING_WASM_VERIFY_MODULE").ok_or_else(|| {
-        Error::new(
-            ErrorKind::NotFound,
-            "set SAPLING_WASM_VERIFY_MODULE to the generated Node module",
-        )
-    })?;
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../wasm-verify/verify.cjs");
-    // The separate watchdog can interrupt blocked transfer or synchronous WASM.
-    let mut command = Command::new("timeout");
-    command.args(["--kill-after=5s", "300s", "node"]);
-    command.arg(script).arg(glue);
+    let mut command = process::node_command("verify.cjs")?;
     let description = if published {
         command.arg("--published");
         "published parameters and both proofs"
@@ -81,30 +72,7 @@ fn verify_with_setter<const N: usize>(
 }
 
 fn relay(command: &mut Command, parts: &[&[u8]], expected: &str) -> Result<()> {
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let written = {
-        let mut input = child.stdin.take().expect("piped child stdin");
-        parts.iter().try_for_each(|part| input.write_all(part))
-    };
-    // The child emits only its completion marker, after consuming stdin at EOF.
-    let mut output = Vec::with_capacity(expected.len() + 1);
-    let read = child
-        .stdout
-        .take()
-        .expect("piped child stdout")
-        .take((expected.len() + 1) as u64)
-        .read_to_end(&mut output);
-    let status = child.wait()?;
-    if !status.success() {
-        return Err(Error::other(format!(
-            "Sapling WASM verifier exited with {status}"
-        )));
-    }
-    written?;
-    read?;
+    let output = process::exchange(command, parts, expected.len(), "verifier")?;
     if output != expected.as_bytes() {
         return Err(Error::new(
             ErrorKind::InvalidData,

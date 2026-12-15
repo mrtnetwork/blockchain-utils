@@ -76,6 +76,8 @@ dependencies = [
 name = "sapling-wasm-verify"
 version = "0.1.0"
 dependencies = [
+ "bu-core",
+ "bu-curves",
  "bu-groth16",
  "bu-zcash",
  "wasm-bindgen",

@@ -5,7 +5,7 @@ use bls12_381::{Bls12, Scalar as ReferenceScalar};
 use bu_core::{encoding::hex::decode, rng::ChaCha20Rng};
 use bu_curves::curve::bls::Scalar as ProductScalar;
 use bu_groth16::groth16::{Groth16Error, VerifyingKey as ProductVerifyingKey, ZcashProofBytes};
-#[cfg(not(feature = "native-prove"))]
+#[cfg(not(any(feature = "native-prove", feature = "wasm-prove-output")))]
 use bu_zcash::sapling::prove_output_under_ceremony_params_with_randomness;
 #[cfg(not(feature = "published-loader"))]
 use bu_zcash::sapling::load_parameters;
@@ -23,15 +23,25 @@ use sapling_crypto::{
 #[path = "../../published_loader.rs"]
 mod published_loader;
 
-#[cfg(any(feature = "wasm-verify", feature = "published-bridges"))]
+#[cfg(all(
+    any(feature = "wasm-verify", feature = "published-bridges"),
+    not(feature = "wasm-prove-output")
+))]
 #[path = "../../wasm-verify/bridge.rs"]
 mod wasm_verify;
+
+#[cfg(feature = "wasm-prove-output")]
+#[path = "../../wasm-verify/prove_output.rs"]
+mod wasm_prove;
 
 const PARAMETER_BYTES: usize = 3_592_860;
 #[cfg(not(feature = "published-loader"))]
 const PARAMETER_BLAKE2B_512: &str = "657e3d38dbb5cb5e7dd2970e8b03d69b4787dd907285b5a7f0790dcc8072f60bf593b32cc2d1c030e00ff5ae64bf84c5c3beb84ddc841d48264b4a171744d028";
 const PROOF_BYTES: usize = 192;
+#[cfg(not(feature = "wasm-prove-output"))]
 const PRODUCT_FIXTURE_SEED: [u8; 32] = [0x91; 32];
+#[cfg(feature = "wasm-prove-output")]
+const WASM_FIXTURE_SEED: [u8; 32] = [0x73; 32];
 
 const DIVERSIFIER: &str = "d8621b981cf300e9d4cc89";
 const G_D: &str = "3f75693af108609069d610a8445cc1bf0114817441ee9c7eb185a09aa84cb9c6";
@@ -252,7 +262,10 @@ fn main() -> Result<()> {
 
     let (official_witness, native_witness) = fixture()?;
     let official_blinders = fixture_blinders(&[0x37; 32]);
+    #[cfg(not(feature = "wasm-prove-output"))]
     let product_blinders = fixture_blinders(&PRODUCT_FIXTURE_SEED);
+    #[cfg(feature = "wasm-prove-output")]
+    let product_blinders = fixture_blinders(&WASM_FIXTURE_SEED);
     ensure!(
         official_blinders[0] != official_blinders[1]
             && product_blinders[0] != product_blinders[1]
@@ -262,14 +275,14 @@ fn main() -> Result<()> {
         "fixture uses repeated proof blinders"
     );
     let [r_official, s_official] = official_blinders;
-    #[cfg(not(feature = "native-prove"))]
+    #[cfg(not(any(feature = "native-prove", feature = "wasm-prove-output")))]
     let [r_product, s_product] = product_blinders.map(|scalar| {
         ProductScalar::from_bytes_le(&scalar.to_bytes()).expect("canonical fixture blinder")
     });
     let official_proof =
         groth16::create_proof(official_witness, &official_params, r_official, s_official)
             .context("official Sapling Output proof creation")?;
-    #[cfg(feature = "published-bridges")]
+    #[cfg(any(feature = "published-bridges", feature = "wasm-prove-output"))]
     drop(official_params);
     let mut official_wire = Vec::with_capacity(PROOF_BYTES);
     official_proof.write(&mut official_wire)?;
@@ -277,7 +290,7 @@ fn main() -> Result<()> {
         .try_into()
         .map_err(|_| anyhow!("official proof length"))?;
 
-    #[cfg(not(feature = "native-prove"))]
+    #[cfg(not(any(feature = "native-prove", feature = "wasm-prove-output")))]
     let (native_wire, native_public) = {
         let (native_proof, native_public) = prove_output_under_ceremony_params_with_randomness(
             native_params,
@@ -290,10 +303,15 @@ fn main() -> Result<()> {
             .map_err(|error| anyhow!("product encode: {error:?}"))?;
         (wire, native_public)
     };
-    #[cfg(feature = "native-prove")]
+    #[cfg(all(feature = "native-prove", not(feature = "wasm-prove-output")))]
     let (native_wire, native_public_le) = {
         drop(native_params);
         sapling_native_verify::prove_output(&parameters, &native_witness, &PRODUCT_FIXTURE_SEED)?
+    };
+    #[cfg(feature = "wasm-prove-output")]
+    let (native_wire, native_public_le) = {
+        drop(native_params);
+        wasm_prove::prove(&parameters, native_witness, &WASM_FIXTURE_SEED)?
     };
     ensure!(
         official_wire != native_wire,
@@ -301,7 +319,7 @@ fn main() -> Result<()> {
     );
 
     let public_le = PUBLIC_INPUTS.map(decoded::<32>);
-    #[cfg(not(feature = "native-prove"))]
+    #[cfg(not(any(feature = "native-prove", feature = "wasm-prove-output")))]
     let matched_public = native_public
         .iter()
         .map(|scalar| {
@@ -310,7 +328,7 @@ fn main() -> Result<()> {
             bytes
         })
         .eq(public_le);
-    #[cfg(feature = "native-prove")]
+    #[cfg(any(feature = "native-prove", feature = "wasm-prove-output"))]
     let matched_public = native_public_le == public_le;
     ensure!(
         matched_public,
@@ -334,11 +352,17 @@ fn main() -> Result<()> {
     )?;
     println!("Rejected altered Sapling Output public input with both verifiers for both proofs");
     println!("Verified Sapling Output ceremony interoperability");
-    #[cfg(all(feature = "native-verify", not(feature = "published-bridges")))]
+    #[cfg(all(
+        feature = "native-verify",
+        not(any(feature = "published-bridges", feature = "wasm-prove-output"))
+    ))]
     sapling_native_verify::verify_output(&parameters, &official_wire, &native_wire, &public_le)?;
-    #[cfg(all(feature = "wasm-verify", not(feature = "published-bridges")))]
+    #[cfg(all(
+        feature = "wasm-verify",
+        not(any(feature = "published-bridges", feature = "wasm-prove-output"))
+    ))]
     wasm_verify::verify(&parameters, &official_wire, &native_wire, &public_le)?;
-    #[cfg(feature = "published-bridges")]
+    #[cfg(all(feature = "published-bridges", not(feature = "wasm-prove-output")))]
     {
         sapling_native_verify::verify_published_output(
             &parameters,
@@ -348,8 +372,10 @@ fn main() -> Result<()> {
         )?;
         wasm_verify::verify_published(&parameters, &official_wire, &native_wire, &public_le)?;
     }
-    #[cfg(feature = "native-prove")]
+    #[cfg(all(feature = "native-prove", not(feature = "wasm-prove-output")))]
     println!("Created a 192-byte Sapling Output proof through native C ABI and cross-verified it with 160 public input bytes");
+    #[cfg(feature = "wasm-prove-output")]
+    println!("Created a 192-byte Sapling Output proof through WASM and cross-verified it with 160 public input bytes");
     #[cfg(feature = "published-loader")]
     println!("Validated published Sapling Output parameter tables and verified both proofs with the lean key");
     Ok(())

@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -lt 1 || $# -gt 2 || ${1:-} != /* || ( $# == 2 && $2 != --published ) ]]; then
-  echo 'Supply an absolute temporary build directory for the Sapling WASM verifier and optionally --published' >&2
+if [[ $# -lt 1 || $# -gt 2 || ${1:-} != /* || ( $# == 2 && $2 != --published && $2 != --prove-output ) ]]; then
+  echo 'Supply an absolute temporary build directory for the Sapling WASM verifier and optionally --published or --prove-output' >&2
   exit 1
 fi
 build_dir="$1"
 features=wasm,zcash-sapling
 smoke_mode=--smoke
+smoke_script=verify.cjs
 expected_smoke='Verified Sapling WASM generated exports and empty-fixture guards'
 if [[ ${2:-} == --published ]]; then
   features+=,published-setter
   smoke_mode=--smoke-published
   expected_smoke+=' and published-setter guards'
+elif [[ ${2:-} == --prove-output ]]; then
+  features+=,output-prove
+  smoke_script=prove-output.cjs
+  expected_smoke='Verified Sapling Output WASM generated prove and RNG exports'
 fi
 source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -55,7 +60,7 @@ timeout --kill-after=15s 10m cargo +stable build --locked --release \
 timeout --kill-after=5s 30s "$wasm_bindgen" --target nodejs --out-dir "$build_dir/glue" \
   "$build_dir/target/wasm32-unknown-unknown/release/sapling_wasm_verify.wasm"
 
-timeout --kill-after=5s 30s node "$source_dir/verify.cjs" \
+timeout --kill-after=5s 30s node "$source_dir/$smoke_script" \
   "$build_dir/glue/sapling_wasm_verify.js" "$smoke_mode" > "$build_dir/smoke.stdout"
 if ! printf '%s\n' "$expected_smoke" \
   | cmp -s "$build_dir/smoke.stdout" -; then

@@ -5,3 +5,6 @@
 
 mod handles;
 mod sapling;
+
+#[cfg(feature = "output-prove")]
+mod rng;
