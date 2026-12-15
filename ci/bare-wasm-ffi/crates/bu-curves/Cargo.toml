@@ -9,6 +9,8 @@ publish = false
 default = []
 alloc = ["bu-core/alloc"]
 std = ["alloc", "bu-core/std"]
+reddsa = ["alloc", "bu-core/reddsa"]
+groth16-prover = []
 
 [dependencies]
 bu-core = { path = "../bu-core", default-features = false }

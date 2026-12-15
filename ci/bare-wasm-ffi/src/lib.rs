@@ -9,3 +9,10 @@ extern crate alloc;
 
 #[cfg(feature = "ffi")]
 pub mod connector;
+
+#[cfg(feature = "reddsa")]
+extern crate self as bu_zcash;
+
+#[cfg(feature = "reddsa")]
+#[path = "../../reddsa/wasm-verify/src/reddsa.rs"]
+pub mod reddsa;

@@ -1,0 +1,65 @@
+name: Bare WASM RedDSA transport
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  bare-wasm-reddsa:
+    if: ${{ contains(github.event.head_commit.message, '[test-bare-wasm-reddsa]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check RedDSA through the isolated bare FFI module
+        working-directory: ci/bare-wasm-ffi
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=wasm32-unknown-unknown
+          command -v node >/dev/null
+          installed="$(rustup target list --installed --toolchain stable)"
+          if ! grep -Fxq "$target" <<< "$installed"; then
+            timeout --kill-after=5s 5m rustup target add --toolchain stable "$target"
+            installed="$(rustup target list --installed --toolchain stable)"
+            grep -Fxq "$target" <<< "$installed"
+          fi
+
+          run_dir="$(mktemp -d "$RUNNER_TEMP/bare-wasm-reddsa.XXXXXXXX")"
+          trap 'rm -rf -- "$run_dir"' EXIT
+          timeout --kill-after=5s 5m cargo +stable build --offline --locked --release --lib \
+            --target "$target" --no-default-features --features reddsa --target-dir "$run_dir/target"
+          artifact="$run_dir/target/$target/release/bu_bare_ffi.wasm"
+          if [[ ! -f "$artifact" || -L "$artifact" ]]; then
+            echo 'Expected a regular bare Wasm module' >&2
+            exit 1
+          fi
+          bytes="$(stat -c '%s' -- "$artifact")"
+          if [[ ! "$bytes" =~ ^[1-9][0-9]{0,6}$ ]] || (( bytes > 1048576 )); then
+            echo 'Bare Wasm module exceeds the allowed size or is empty' >&2
+            exit 1
+          fi
+
+          stdout="$run_dir/smoke.stdout"
+          if ! timeout --kill-after=5s 30s node reddsa-smoke.mjs "$artifact" > "$stdout"; then
+            echo 'Bare WASM RedDSA check failed' >&2
+            exit 1
+          fi
+          cat > "$run_dir/expected.stdout" <<'EXPECTED'
+          Verified zero-import bare RedDSA WASM with 21 function exports and version/features 1/1/7
+          Matched bare RedDSA WASM to the native C fixture for Jubjub SpendAuth
+          Matched bare RedDSA WASM to the native C fixture for Jubjub Binding
+          Matched bare RedDSA WASM to the native C fixture for Pallas SpendAuth
+          Matched bare RedDSA WASM to the native C fixture for Pallas Binding
+          Checked RedDSA statuses, preserved caller inputs and output bounds, and freed every allocation
+          EXPECTED
+          if ! cmp -s -- "$run_dir/expected.stdout" "$stdout"; then
+            echo 'Unexpected bare WASM RedDSA result markers' >&2
+            exit 1
+          fi
+          cat -- "$stdout"

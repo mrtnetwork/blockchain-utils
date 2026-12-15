@@ -16,6 +16,7 @@ default = []
 alloc = ["bu-core/alloc", "bu-curves/alloc"]
 std = ["alloc", "bu-core/std", "bu-curves/std"]
 ffi = ["std"]
+reddsa = ["ffi", "bu-core/reddsa", "bu-curves/reddsa"]
 
 [dependencies]
 bu-core = { path = "crates/bu-core", default-features = false }

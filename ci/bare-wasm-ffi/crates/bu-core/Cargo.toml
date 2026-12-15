@@ -9,3 +9,4 @@ publish = false
 default = []
 alloc = []
 std = ["alloc"]
+reddsa = []

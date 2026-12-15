@@ -1,5 +1,7 @@
 mod curve;
 mod rng;
+#[cfg(feature = "reddsa")]
+mod reddsa;
 mod zkcodes;
 /// Allocate `size` zeroed bytes for WASM/JS callers. Free with [`bu_free`].
 ///
