@@ -16,6 +16,9 @@ mod published;
 mod spend;
 mod windows;
 
+#[cfg(feature = "published-sapling-loader")]
+pub use constants::value_commitment_value_generator;
+
 pub use prover::{load_parameters, prove_output_under_ceremony_params_with_randomness, verify_output};
 #[cfg(feature = "published-sapling-loader")]
 pub use published::{load_published_parameters, load_published_verifying_key, SaplingParameterKind};

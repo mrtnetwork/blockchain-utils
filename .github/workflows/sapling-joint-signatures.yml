@@ -1,0 +1,63 @@
+name: Sapling joint proof and signature interoperability
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  sapling-joint-signatures:
+    if: ${{ contains(github.event.head_commit.message, '[test-sapling-joint-signatures]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Cross-check Sapling proofs, signatures and value balance
+        working-directory: ci/sapling/joint-oracle
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_dir="$(mktemp -d "$RUNNER_TEMP/sapling-joint.XXXXXXXX")"
+          trap 'rm -rf -- "$run_dir"' EXIT
+          spend_file="$run_dir/sapling-spend.params"
+          output_file="$run_dir/sapling-output.params"
+          stdout="$run_dir/stdout"
+          stderr="$run_dir/stderr"
+          expected="$run_dir/expected"
+          status="$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
+            --connect-timeout 15 --max-time 180 --retry 2 --retry-max-time 240 \
+            --max-filesize 47958396 --write-out '%{http_code}' --output "$spend_file" \
+            'https://download.z.cash/downloads/sapling-spend.params.part.1')"
+          if [[ "$status" != 200 || "$(wc -c < "$spend_file")" != 47958396 ]]; then
+            echo 'Unexpected published Sapling Spend parameter response' >&2
+            exit 1
+          fi
+          status="$(curl --fail --silent --show-error --proto '=https' --tlsv1.2 \
+            --connect-timeout 15 --max-time 120 --retry 2 --retry-max-time 150 \
+            --max-filesize 3592860 --write-out '%{http_code}' --output "$output_file" \
+            'https://download.z.cash/downloads/sapling-output.params.part.1')"
+          if [[ "$status" != 200 || "$(wc -c < "$output_file")" != 3592860 ]]; then
+            echo 'Unexpected published Sapling Output parameter response' >&2
+            exit 1
+          fi
+          if ! cargo +stable run --locked --release -- "$spend_file" "$output_file" > "$stdout" 2> "$stderr"; then
+            echo 'Sapling joint proof and signature verification failed' >&2
+            exit 1
+          fi
+          cat > "$expected" <<'EXPECTED'
+          Authenticated published Sapling Spend and Output ceremony parameters
+          Matched 7 canonical Sapling Spend and 5 canonical Sapling Output public inputs
+          Matched proof-bound Sapling SpendAuth and balance-derived Binding keys
+          Matched exact 64-byte Sapling SpendAuth and Binding signatures
+          Verified one Sapling Spend and one Output proof and both signatures at value balance -1
+          Rejected changed Sapling authorization messages and incorrect value balance
+          EXPECTED
+          if ! cmp -s "$stdout" "$expected"; then
+            echo 'Unexpected Sapling joint verification markers' >&2
+            exit 1
+          fi
+          cat "$stdout"
