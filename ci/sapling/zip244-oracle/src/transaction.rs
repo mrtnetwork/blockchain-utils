@@ -1,8 +1,13 @@
-//! ZIP 244 digests for NU5 V5 wire transactions with transparent and Sapling data.
+//! ZIP 244 digests for NU5 V5 wire transactions.
 
 use bu_core::error::{Error, Result};
 use bu_core::hash::blake2b::Blake2b;
-use bu_curves::curve::{bls::Scalar as BlsScalar, jubjub::JubJubPoint, traits::CurvePoint};
+use bu_curves::curve::{
+    bls::Scalar as BlsScalar,
+    jubjub::JubJubPoint,
+    pallas::{Fe as PallasBase, PallasPoint},
+    traits::CurvePoint,
+};
 
 const MAX_TRANSACTION_BYTES: usize = 2_000_000;
 const MAX_COMPACT_SIZE: u64 = 0x0200_0000;
@@ -18,6 +23,10 @@ const SAPLING_SPEND_AUTH_BYTES: usize = 64;
 const SAPLING_BINDING_BYTES: usize = 64;
 // Signed balance, binding signature and at least the Orchard action count.
 const MIN_SAPLING_TRAILER_BYTES: usize = 8 + SAPLING_BINDING_BYTES + 1;
+const ORCHARD_ACTION_BYTES: usize = 5 * 32 + 580 + 80;
+const ORCHARD_SIGNATURE_BYTES: usize = 64;
+// Flags, signed balance, anchor, shortest proof length prefix and binding signature.
+const MIN_ORCHARD_TRAILER_BYTES: usize = 1 + 8 + 32 + 1 + ORCHARD_SIGNATURE_BYTES;
 
 #[derive(Clone, Copy)]
 #[repr(u32)]
@@ -50,13 +59,15 @@ pub struct V5TransactionDigests {
 }
 
 /// Derive the ZIP 244 digests from a complete NU5 V5 transaction with optional
-/// transparent and Sapling bundles.
+/// transparent, Sapling and Orchard bundles.
 ///
 /// The wire length is limited to 2,000,000 bytes, CompactSize values must be canonical
 /// and at most 0x0200_0000, and each transparent output amount must be between zero and
-/// 2,100,000,000,000,000 zatoshis. The signed Sapling balance is bounded by the same
-/// maximum magnitude. Scripts, proofs and signatures are hashed as serialized.
-/// Other versions, other consensus branches and Orchard actions return [`Error::Unsupported`].
+/// 2,100,000,000,000,000 zatoshis. Signed Sapling and Orchard balances are bounded by
+/// the same maximum magnitude. Scripts, proofs and signatures are hashed as serialized.
+/// This API checks wire structure and computes digests without validating transaction
+/// consensus rules, proofs or signatures.
+/// Other versions and consensus branches return [`Error::Unsupported`].
 pub fn v5_transaction_digests(transaction: &[u8]) -> Result<V5TransactionDigests> {
     if transaction.len() > MAX_TRANSACTION_BYTES {
         return Err(Error::InvalidLength);
@@ -100,9 +111,7 @@ pub fn v5_transaction_digests(transaction: &[u8]) -> Result<V5TransactionDigests
     }
 
     let (sapling, sapling_auth) = sapling_digests(&mut remaining)?;
-    if compact_size(&mut remaining)? != 0 {
-        return Err(Error::Unsupported);
-    }
+    let (orchard, orchard_auth) = orchard_digests(&mut remaining)?;
     if !remaining.is_empty() {
         return Err(Error::InvalidLength);
     }
@@ -120,16 +129,12 @@ pub fn v5_transaction_digests(transaction: &[u8]) -> Result<V5TransactionDigests
                 &digest(b"ZTxIdHeadersHash", &[header]),
                 &finish(transparent),
                 &sapling,
-                &digest(b"ZTxIdOrchardHash", &[]),
+                &orchard,
             ],
         ),
         auth_digest: digest(
             &branch.personalization(b"ZTxAuthHash_"),
-            &[
-                &finish(scripts),
-                &sapling_auth,
-                &digest(b"ZTxAuthOrchaHash", &[]),
-            ],
+            &[&finish(scripts), &sapling_auth, &orchard_auth],
         ),
     })
 }
@@ -260,6 +265,89 @@ fn sapling_output_digest(remaining: &mut &[u8], outputs: usize) -> Result<[u8; 3
     Ok(digest(
         b"ZTxIdSOutputHash",
         &[&finish(compact), &finish(memos), &finish(noncompact)],
+    ))
+}
+
+fn orchard_digests(remaining: &mut &[u8]) -> Result<([u8; 32], [u8; 32])> {
+    let actions = compact_size(remaining)?;
+    if actions == 0 {
+        return Ok((
+            digest(b"ZTxIdOrchardHash", &[]),
+            digest(b"ZTxAuthOrchaHash", &[]),
+        ));
+    }
+
+    let action_bytes = remaining
+        .len()
+        .checked_sub(MIN_ORCHARD_TRAILER_BYTES)
+        .ok_or(Error::InvalidLength)?;
+    if actions > action_bytes / (ORCHARD_ACTION_BYTES + ORCHARD_SIGNATURE_BYTES) {
+        return Err(Error::InvalidLength);
+    }
+    let bodies = take(remaining, actions * ORCHARD_ACTION_BYTES)?;
+    let flags = take_array::<1>(remaining)?;
+    let balance = take_array(remaining)?;
+    if flags[0] & !0b11 != 0 || i64::from_le_bytes(*balance).unsigned_abs() > MAX_MONEY {
+        return Err(Error::InvalidEncoding);
+    }
+    let anchor = take_array(remaining)?;
+    PallasBase::from_le_array(anchor).map_err(|_| Error::InvalidEncoding)?;
+
+    // Historical NU5 proof length is given by its canonical CompactSize prefix.
+    let proof_bytes = compact_size(remaining)?;
+    let signature_bytes = (actions + 1) * ORCHARD_SIGNATURE_BYTES;
+    if remaining.len().checked_sub(signature_bytes) != Some(proof_bytes) {
+        return Err(Error::InvalidLength);
+    }
+    let proof = take(remaining, proof_bytes)?;
+    let signatures = take(remaining, signature_bytes)?;
+
+    let mut compact = hasher(b"ZTxIdOrcActCHash");
+    let mut memos = hasher(b"ZTxIdOrcActMHash");
+    let mut noncompact = hasher(b"ZTxIdOrcActNHash");
+    for mut action in bodies.chunks_exact(ORCHARD_ACTION_BYTES) {
+        let cv = take(&mut action, 32)?;
+        PallasPoint::from_compressed(cv).map_err(|_| Error::InvalidEncoding)?;
+        let nf = take_array(&mut action)?;
+        PallasBase::from_le_array(nf).map_err(|_| Error::InvalidEncoding)?;
+        let rk = take(&mut action, 32)?;
+        let key = PallasPoint::from_compressed(rk).map_err(|_| Error::InvalidEncoding)?;
+        let cmx = take_array(&mut action)?;
+        PallasBase::from_le_array(cmx).map_err(|_| Error::InvalidEncoding)?;
+        let epk = take(&mut action, 32)?;
+        let ephemeral_key =
+            PallasPoint::from_compressed(epk).map_err(|_| Error::InvalidEncoding)?;
+        if key.is_identity() || ephemeral_key.is_identity() {
+            return Err(Error::InvalidEncoding);
+        }
+        let enc_ciphertext = take(&mut action, 580)?;
+        let out_ciphertext = take(&mut action, 80)?;
+
+        compact.update(nf);
+        compact.update(cmx);
+        compact.update(epk);
+        compact.update(&enc_ciphertext[..52]);
+        memos.update(&enc_ciphertext[52..564]);
+        noncompact.update(cv);
+        noncompact.update(rk);
+        noncompact.update(&enc_ciphertext[564..]);
+        noncompact.update(out_ciphertext);
+    }
+
+    // The authorization tail is the action signatures in order, then the binding signature.
+    Ok((
+        digest(
+            b"ZTxIdOrchardHash",
+            &[
+                &finish(compact),
+                &finish(memos),
+                &finish(noncompact),
+                flags,
+                balance,
+                anchor,
+            ],
+        ),
+        digest(b"ZTxAuthOrchaHash", &[proof, signatures]),
     ))
 }
 

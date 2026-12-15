@@ -1,3 +1,14 @@
+extern crate bu_curves as sapling_curves;
+extern crate self as bu_curves;
+
+// Reuse the reviewed Pallas projection and the existing Sapling dependency.
+#[path = "../../../reddsa/wasm-verify/src/curve/pallas.rs"]
+pub mod pallas;
+pub mod curve {
+    pub use crate::pallas;
+    pub use sapling_curves::curve::{bls, error, jubjub, traits};
+}
+
 mod transaction;
 
 use std::{env, fs::File, io::Read, path::Path, process::ExitCode};
@@ -14,22 +25,30 @@ const FIXTURE_PATH: &str = "zcash_primitives-0.31.0/src/transaction/tests/data.r
 const FIXTURE_SIZE: usize = 684_908;
 const FIXTURE_SHA256: &str = "3042ca1a311022a0149e42e1aae1c4398b0a5596d3ff4042f5fe79a7128ad474";
 
+enum OrchardFixture {
+    Empty,
+    RemoveBundle,
+    Full { actions: usize, flags: u8 },
+}
+
 struct Case {
     index: usize,
     source_size: usize,
     source_sha256: &'static str,
     sapling_counts: (usize, usize),
+    orchard: OrchardFixture,
     txid: &'static str,
     auth_digest: &'static str,
     marker: &'static str,
 }
 
-const CASES: [Case; 3] = [
+const CASES: [Case; 5] = [
     Case {
         index: 3,
         source_size: 84,
         source_sha256: "a09ef9571e5fec0770ad87e143b79fda37de2fdc4d0618c5d58193fe3b85e08e",
         sapling_counts: (0, 0),
+        orchard: OrchardFixture::Empty,
         txid: "6bf4efe77af69b7219475f60a0f792db0263e4e12fa1d9ee1a1b9a68540590da",
         auth_digest: "993bfca6149975a4013797ead55839a13a0fb152f68372bb0e0fd9499477f903",
         marker: "ZIP244 transparent ok",
@@ -39,6 +58,7 @@ const CASES: [Case; 3] = [
         source_size: 1108,
         source_sha256: "a27062ea09e795cee3935cda19a490c88ba3d10ecd81408d5e3745e8ccc6b6f2",
         sapling_counts: (0, 1),
+        orchard: OrchardFixture::Empty,
         txid: "a3cbadd7a58d80a4c2f61809c24a2f086c58ceecaf7af9414c38bdbdc4e46e98",
         auth_digest: "ad64580ed3a28a3ba41e2d320b5ff2a07fa19db074afc455e92e0f326be08a6a",
         marker: "ZIP244 Sapling Output ok",
@@ -48,9 +68,36 @@ const CASES: [Case; 3] = [
         source_size: 4842,
         source_sha256: "910df8e9fc230eea79a43c7be1103b964c295bf5e9daf505bf688c31bc79d87e",
         sapling_counts: (2, 2),
+        orchard: OrchardFixture::RemoveBundle,
         txid: "6efcee9d6da00855b9c27f358e000593648107f2b7e28afbe5f38a7b099f75ad",
         auth_digest: "3ad83c2d1089bd7f71ebb0abfa853b4b1981bb3b8bcf599334afaaa184041584",
         marker: "ZIP244 Sapling Spend ok",
+    },
+    Case {
+        index: 0,
+        source_size: 3483,
+        source_sha256: "b91277bb10ec58b576ebcab779ecd65cec12112d827b9209b1c2d4393e9ee9a0",
+        sapling_counts: (1, 1),
+        orchard: OrchardFixture::Full {
+            actions: 2,
+            flags: 0b11,
+        },
+        txid: "552c96bd33834ba1a8a3ecd80a2c9cb41187553a3dcfe7928316bb70704b85d0",
+        auth_digest: "12767e5f678567360fb3a1cb9cf858613ffe2263b653c6a370ee1f6820abdc57",
+        marker: "ZIP244 Orchard vector 0 ok",
+    },
+    Case {
+        index: 6,
+        source_size: 4842,
+        source_sha256: "910df8e9fc230eea79a43c7be1103b964c295bf5e9daf505bf688c31bc79d87e",
+        sapling_counts: (2, 2),
+        orchard: OrchardFixture::Full {
+            actions: 2,
+            flags: 0b11,
+        },
+        txid: "3f1b9faa405d8270e2d9538e339f919793841691ab033d1830a8dcbeed4afc4d",
+        auth_digest: "c90c059feb7c807a6b34777c14a6c028b092d82cd5855ed5fe8defae87d289f7",
+        marker: "ZIP244 Orchard vector 6 ok",
     },
 ];
 
@@ -108,7 +155,7 @@ fn fixture_wire(source_case: &str, case: &Case) -> Result<Vec<u8>, &'static str>
         return Err("fixture transaction checksum");
     }
 
-    if case.index == 6 {
+    if matches!(case.orchard, OrchardFixture::RemoveBundle) {
         // Keep the complete transparent and Sapling wire, including the binding
         // signature. Replace the upstream Orchard bundle with an empty count.
         if wire.get(ORCHARD_COUNT_OFFSET) != Some(&2) {
@@ -132,10 +179,16 @@ fn compare_reference(wire: &[u8], case: &Case) -> Result<(), &'static str> {
             bundle.shielded_outputs().len(),
         )
     });
+    let orchard_matches = match case.orchard {
+        OrchardFixture::Empty | OrchardFixture::RemoveBundle => tx.orchard_bundle().is_none(),
+        OrchardFixture::Full { actions, flags } => tx
+            .orchard_bundle()
+            .is_some_and(|bundle| bundle.actions().len() == actions && bundle.flag_byte() == flags),
+    };
     if !remaining.is_empty()
         || tx.version() != TxVersion::V5
         || tx.consensus_branch_id() != BranchId::Nu5
-        || tx.orchard_bundle().is_some()
+        || !orchard_matches
         || sapling_counts != case.sapling_counts
     {
         return Err("reference framing");

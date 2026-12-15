@@ -173,6 +173,8 @@ jobs:
           ZIP244 transparent ok
           ZIP244 Sapling Output ok
           ZIP244 Sapling Spend ok
+          ZIP244 Orchard vector 0 ok
+          ZIP244 Orchard vector 6 ok
           ZIP244 oracle ok
           EXPECTED
           if [[ -s "$run_dir/stderr" ]] || ! cmp -s -- "$run_dir/expected.stdout" "$run_dir/stdout"; then
