@@ -23,39 +23,94 @@ jobs:
           set -euo pipefail
           fail() { echo "$1" >&2; exit 1; }
 
-          diagnose_fetch_failure() {
-            local status="$1" log="$2" reason="unclassified Cargo error" package
+          diagnose_metadata_failure() {
+            local status="$1" summary
             if [[ "$status" == 124 ]]; then
-              reason="command timed out"
-            elif [[ "$status" == 137 ]]; then
-              reason="command was killed"
-            elif [[ "$status" == 126 || "$status" == 127 ]] ||
-              grep -Eiq 'toolchain.*not installed|requires rustc|rustc .* is not supported|could not execute process .*rustc' "$log"; then
-              reason="toolchain or compiler unavailable"
-            elif grep -Eiq 'checksum.*(changed|mismatch|does not match)|failed to verify.*checksum' "$log"; then
-              reason="archive checksum failed"
-            elif grep -Eiq 'failed to parse (lock file|manifest)|lock file .*needs to be updated|unable to update lock file' "$log"; then
-              reason="locked manifest or lockfile rejected"
-            elif grep -Eiq -- '--offline was specified|offline mode' "$log"; then
-              reason="network disabled for Cargo fetch"
-            elif grep -Eiq '(got|HTTP status code|returned error:) (401|403)([^0-9]|$)' "$log"; then
-              reason="registry access was denied"
-            elif grep -Eiq '(got|HTTP status code|returned error:) 404([^0-9]|$)' "$log"; then
-              reason="registry endpoint or archive was not found"
-            elif grep -Eiq '(got|HTTP status code|returned error:) (408|429|5[0-9][0-9])([^0-9]|$)' "$log"; then
-              reason="registry returned a temporary HTTP error"
-            elif grep -Eiq 'no matching package named|failed to select a version|was yanked' "$log"; then
-              reason="registry could not resolve a pinned dependency"
-            elif grep -Eiq 'failed to download|failed to get.*as a dependency|could not resolve host|failed to connect|failed to update registry|SSL certificate' "$log"; then
-              reason="registry index or archive request failed"
+              fail 'ZIP244 locked metadata timed out (exit status 124)'
             fi
-            for package in "equihash v0.3.0" "hybrid-array v0.4.10" "sha2 v0.11.0"; do
-              if grep -Fxq "error: failed to download \`$package\`" "$log"; then
-                reason="$reason, $package"
-                break
-              fi
-            done
-            fail "ZIP244 pinned dependency fetch failed ($reason, exit status $status)"
+            if summary="$(python3 - "$2" 2>/dev/null <<'PYTHON'
+          import re
+          import sys
+
+          # Emit only Cargo vocabulary and explicit public labels from the first
+          # standard diagnostic and its first cause.
+          words = frozenset("""
+          a all an archive as authentication bad by cache cargo certificate changed checksum client code
+          compiler configuration connect connection could denied dependencies dependency download
+          downloaded edition edition2015 edition2018 edition2021 edition2024 end error execute exists expected
+          failed failure feature features fetch file for format found from get got has host http https
+          index installed invalid io is key load lock locked lockfile manifest matching metadata minimum
+          missing mode network no not offline of on open or package packages parse permission process read registry
+          replaced request required requires resolve resolver response returned rust rustc security
+          select server source ssl status successful supported timed timeout tls to toolchain transfer
+          unavailable unexpected unstable unsupported update updated use used valid verify version was with
+          workspace yanked --locked --offline
+          """.split())
+          pins = {
+              "equihash": "v0.3.0",
+              "hybrid-array": "v0.4.10",
+              "sha2": "v0.11.0",
+              "zcash_primitives": "v0.31.0",
+              "zcash_protocol": "v0.11.0",
+          }
+          ansi = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
+          credential = re.compile(
+              r"(?i)\b(?:[a-z0-9_-]*(?:token|password|credential|secret|cookie|api[_-]?key|authorization)"
+              r"[a-z0-9_-]*\s*[:=]\s*|(?:bearer|basic)\s+).*"
+          )
+          quoted = re.compile(r"`([^`]*)`|\"([^\"]*)\"")
+          location = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://\S+|(?:[a-zA-Z]:[\\/]|/)\S+")
+          heading = re.compile(r"^error(?:\[[A-Z][0-9]{4}\])?:\s+(.+)$")
+          http_statuses = {"401", "403", "404", "408", "429", "500", "502", "503", "504"}
+
+          def visible(raw):
+              raw = ansi.sub(b"", raw[:2048])
+              return "".join(chr(byte) if 32 <= byte <= 126 else " " for byte in raw).strip()
+
+          def public_literal(match):
+              name = next(part for part in match.groups() if part is not None)
+              if name in pins or name in words or any(name == f"{key} {version}" for key, version in pins.items()):
+                  return name
+              return "[redacted]"
+
+          def summarize(message):
+              message = quoted.sub(public_literal, message)
+              message = location.sub("[redacted]", message)
+              message = credential.sub("[redacted]", message)
+              output = []
+              last = ""
+              for raw in message.split()[:32]:
+                  word = raw.strip("()[]{},.<>:;'\"`").lower()
+                  known_pin = last in pins and word == pins[last]
+                  known_status = last in {"got", "status", "code"} and word in http_statuses
+                  if word in words or word in pins or known_pin or known_status:
+                      output.append(word)
+                  elif not output or output[-1] != "[redacted]":
+                      output.append("[redacted]")
+                  last = word
+              return " ".join(output) if output != ["[redacted]"] else "[details withheld]"
+
+          with open(sys.argv[1], "rb") as log:
+              lines = [visible(line) for line in log.read(32768).split(b"\n")]
+          for index, line in enumerate(lines):
+              error = heading.fullmatch(line)
+              if not error:
+                  continue
+              print(f"Cargo error ({summarize(error[1])})")
+              for cause_index in range(index + 1, len(lines)):
+                  if heading.fullmatch(lines[cause_index]):
+                      break
+                  if lines[cause_index] == "Caused by:":
+                      cause = next((text for text in lines[cause_index + 1:] if text), "")
+                      if cause and cause != "Caused by:" and not heading.fullmatch(cause):
+                          print(f"Cargo cause ({summarize(cause)})")
+                      break
+              break
+          PYTHON
+            )" && [[ -n "$summary" ]]; then
+              printf '%s\n' "$summary" >&2
+            fi
+            fail "ZIP244 locked metadata failed (exit status $status)"
           }
 
           run_dir="$(mktemp -d "$RUNNER_TEMP/zip244-oracle.XXXXXXXX")"
@@ -70,13 +125,9 @@ jobs:
           if ! sha256sum --check --status <<< '657196cac26289aafd935fa45c88698a3cf7af4c80340e172b30f0c69c629903  Cargo.lock'; then
             fail 'ZIP244 lock checksum mismatch'
           fi
-          timeout --kill-after=5s 5m cargo +stable fetch --locked --target "$target" \
-            --manifest-path "$manifest" > "$run_dir/fetch.log" 2>&1 ||
-            diagnose_fetch_failure "$?" "$run_dir/fetch.log"
-          if ! cargo +stable metadata --offline --locked --format-version 1 --filter-platform "$target" \
-            --manifest-path "$manifest" > "$run_dir/metadata.json" 2> "$run_dir/metadata.log"; then
-            fail 'ZIP244 locked metadata failed'
-          fi
+          timeout --kill-after=5s 5m cargo +stable metadata --locked --format-version 1 --filter-platform "$target" \
+            --manifest-path "$manifest" > "$run_dir/metadata.json" 2> "$run_dir/metadata.log" ||
+            diagnose_metadata_failure "$?" "$run_dir/metadata.log"
           if ! reference_manifest="$(jq -er --arg root_manifest "$manifest" '
             def one: if length == 1 then .[0] else error("expected one match") end;
             def registry_package($name; $version):
