@@ -12,12 +12,12 @@
 //! accept scalar and group registers. The ordering operators `lt`, `lte`, `gt`,
 //! and `gte` compare `U64` operands. `not`, `and`, `or`, and `xor` support
 //! Booleans and `U64`. `nand` and `nor` take Booleans. A Boolean can be cast to a field.
-//! `hash.psd2` hashes a field, `U64`, or address plaintext into a field.
+//! `hash.psd2` and `hash.bhp512` hash field, `U64`, and address plaintext into a field.
 
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
-use crate::bhp_circuit::inverse_field;
+use crate::bhp_circuit::{bhp512_hash_circuit_field, inverse_field};
 use crate::builder::{Builder, CBool, CField, ExecError};
 use crate::poseidon::hash_psd2;
 use crate::program::{Function, Instruction, Literal, Operand};
@@ -403,7 +403,7 @@ fn cast_bool_to_field(
     Ok(value.to_field())
 }
 
-fn execute_hash_psd2(
+fn execute_plaintext_hash(
     b: &mut Builder,
     regs: &[Option<CValue>],
     instr: &Instruction,
@@ -426,8 +426,17 @@ fn execute_hash_psd2(
         CValue::Address(value) => InjectedInput::Address(value),
         _ => return Err(ExecError::Unsupported),
     };
-    let fields = input.to_fields(b)?;
-    hash_psd2(b, &fields)
+    match instr.opcode.as_str() {
+        "hash.psd2" => {
+            let fields = input.to_fields(b)?;
+            hash_psd2(b, &fields)
+        }
+        "hash.bhp512" => {
+            let bits = input.to_bits_le(b)?;
+            bhp512_hash_circuit_field(b, &bits)
+        }
+        _ => Err(ExecError::Unsupported),
+    }
 }
 
 fn next_register(regs: &[Option<CValue>]) -> Result<usize, ExecError> {
@@ -440,7 +449,8 @@ fn next_register(regs: &[Option<CValue>]) -> Result<usize, ExecError> {
 
 fn check_modifiers(instr: &Instruction) -> Result<(), ExecError> {
     if instr.into_mapping.is_some()
-        || instr.cast_type.is_some() != matches!(instr.opcode.as_str(), "cast" | "hash.psd2")
+        || instr.cast_type.is_some()
+            != matches!(instr.opcode.as_str(), "cast" | "hash.psd2" | "hash.bhp512")
         || instr.branch_target.is_some()
         || instr.async_function.is_some() != (instr.opcode == "async")
     {
@@ -578,9 +588,9 @@ pub fn execute_function_body(
                 check_destination(instr, next)?;
                 CValue::Field(cast_bool_to_field(b, regs, instr, caller, signer)?)
             }
-            "hash.psd2" => {
+            "hash.psd2" | "hash.bhp512" => {
                 check_destination(instr, next)?;
-                CValue::Field(execute_hash_psd2(b, regs, instr, caller, signer)?)
+                CValue::Field(execute_plaintext_hash(b, regs, instr, caller, signer)?)
             }
             _ => return Err(ExecError::Unsupported),
         };

@@ -131,18 +131,11 @@ impl InjectedInput {
         }
     }
 
-    /// The snarkVM `Plaintext::to_fields` packing of the input:
-    /// the literal's LE bits are prefixed with the two constant
-    /// literal-prefix bits `[false, false]`, the variant `U8`
-    /// (address 0, field 2, u64 12) and the size in bits as `U16`
-    /// (253 for an address/field, 64 for a u64), all constant
-    /// booleans; the literal bits follow (the address/field bits
-    /// are a full 253-bit field decomposition, the u64 bits its
-    /// stored bits); one final constant terminus bit is appended
-    /// and the result is packed into 252-bit field chunks. The
-    /// address case allocates the 253-bit decomposition (505
-    /// privates / 507 constraints) before any chunk is packed.
-    pub fn to_fields(&self, b: &mut Builder) -> Result<Vec<CField>, ExecError> {
+    /// Canonical snarkVM plaintext bits. The literal flags `[false, false]`
+    /// precede the 8-bit variant (address 0, field 2, u64 12), the
+    /// 16-bit payload width, and the little-endian value bits.
+    /// Address and field payloads have 253 bits, and u64 has 64.
+    pub(crate) fn to_bits_le(&self, b: &mut Builder) -> Result<Vec<CBool>, ExecError> {
         let (variant, size_in_bits, literal_bits) = match self {
             Self::Address(a) => {
                 // Decompose through a reference to the stored
@@ -160,7 +153,13 @@ impl InjectedInput {
                 (2u8, 253u16, bits)
             }
         };
-        let mut bits_le = literal_bits_with_prefix(variant, size_in_bits, literal_bits);
+        Ok(literal_bits_with_prefix(variant, size_in_bits, literal_bits))
+    }
+
+    /// The snarkVM `Plaintext::to_fields` packing of the input. Append
+    /// a terminus bit to the plaintext bits and pack them in 252-bit chunks.
+    pub fn to_fields(&self, b: &mut Builder) -> Result<Vec<CField>, ExecError> {
+        let mut bits_le = self.to_bits_le(b)?;
         bits_le.push(CBool::constant(true));
         let mut fields: Vec<CField> = Vec::new();
         for chunk in bits_le.chunks(252) {
