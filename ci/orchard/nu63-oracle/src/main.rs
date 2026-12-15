@@ -1,12 +1,19 @@
+#[cfg(feature = "native-prove")]
+mod native_prove;
+
 use std::slice;
 
 use anyhow::{anyhow, ensure, Context, Result};
+#[cfg(not(feature = "native-prove"))]
 use bu_halo2::orchard_halo2::{
-    bridge::{self, CIRCUIT_K, INSTANCE_BLOB_LEN, PROOF_LEN},
-    crypto_context::DefaultCryptoContext,
+    bridge::CIRCUIT_K, crypto_context::DefaultCryptoContext,
+    orchard::verifier::DefaultOrchardVerifier,
+};
+use bu_halo2::orchard_halo2::{
+    bridge::{self, INSTANCE_BLOB_LEN, PROOF_LEN},
     field::PallasFp,
+    orchard::circuit::OrchardProtocolVersion,
     orchard::verifier::OrchardBatchVerifyProofInputs,
-    orchard::{circuit::OrchardProtocolVersion, verifier::DefaultOrchardVerifier},
 };
 use group::{ff::PrimeField, GroupEncoding};
 use halo2_proofs::plonk::Error as ReferenceProofError;
@@ -179,6 +186,20 @@ fn main() -> Result<()> {
     ensure!(changed_limbs[0] != limbs[0], "changed anchor is unchanged");
     let changed_instances = product_instances(&changed_limbs, product_version)?;
 
+    #[cfg(feature = "native-prove")]
+    let (native_proof, product) = native_prove::prove(
+        &native_prove::Fixture {
+            spent: &spent,
+            output: &output,
+            fvk: &fvk,
+            path: &path,
+            alpha,
+            rcv: &rcv,
+        },
+        &limbs,
+        product_version,
+    )?;
+
     let reference_instance = Instance::from_parts(anchor, cv.clone(), nf, rk.clone(), cmx, flags)
         .context("invalid reference instance")?;
     let changed_reference_instance = Instance::from_parts(changed_anchor, cv, nf, rk, cmx, flags)
@@ -219,8 +240,16 @@ fn main() -> Result<()> {
         ),
         "official verifier did not reject the changed canonical anchor as a proof failure"
     );
+    #[cfg(feature = "native-prove")]
+    native_prove::verify_reference(
+        &native_proof,
+        &reference_verifier,
+        &reference_instance,
+        &changed_reference_instance,
+    )?;
     drop(reference_verifier);
 
+    #[cfg(not(feature = "native-prove"))]
     let product = DefaultOrchardVerifier::build(&DefaultCryptoContext, product_version, CIRCUIT_K)
         .map_err(|error| anyhow!("build product verifier: {error:?}"))?;
     ensure!(
@@ -242,8 +271,19 @@ fn main() -> Result<()> {
         "product verifier accepted the changed canonical anchor"
     );
 
+    #[cfg(feature = "native-prove")]
+    native_prove::verify_product(
+        &native_proof,
+        &product,
+        &limbs,
+        &changed_limbs,
+        product_version,
+    )?;
+
     println!("Matched 10 canonical Orchard NU6.3 instance limbs for one restricted Action");
     println!("Verified one 4,992-byte Orchard NU6.3 proof with official and product verifiers");
     println!("Rejected the Orchard NU6.3 proof with a changed canonical anchor");
+    #[cfg(feature = "native-prove")]
+    native_prove::print_markers();
     Ok(())
 }

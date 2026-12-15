@@ -9,7 +9,13 @@ permissions:
 
 jobs:
   orchard-nu63-action:
-    if: ${{ contains(github.event.head_commit.message, '[test-orchard-nu63-action]') }}
+    if: >-
+      ${{ contains(github.event.head_commit.message, '[test-orchard-nu63-action]')
+          || contains(github.event.head_commit.message, '[test-orchard-nu63-native-prove]') }}
+    env:
+      ORCHARD_NU63_ACTION_MODE: >-
+        ${{ contains(github.event.head_commit.message, '[test-orchard-nu63-native-prove]')
+            && 'native-prove' || 'official' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -21,21 +27,34 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          case "$ORCHARD_NU63_ACTION_MODE" in
+            official) features=() ;;
+            native-prove) features=(--features native-prove) ;;
+            *) echo 'Invalid Orchard NU6.3 Action mode' >&2; exit 1 ;;
+          esac
           run_dir="$(mktemp -d "$RUNNER_TEMP/orchard-nu63-action.XXXXXXXX")"
           trap 'rm -rf -- "$run_dir"' EXIT
           export CARGO_TARGET_DIR="$run_dir/target"
           stdout="$run_dir/stdout"
-          if ! cargo +stable run --locked --release > "$stdout" 2> "$run_dir/stderr"; then
+          if ! cargo +stable run --locked --release "${features[@]}" > "$stdout" 2> "$run_dir/stderr"; then
             echo 'Orchard NU6.3 restricted Action check failed' >&2
             exit 1
           fi
-          if ! cmp -s "$stdout" - <<'EXPECTED'
+          expected="$run_dir/expected"
+          cat > "$expected" <<'EXPECTED'
           Matched 10 canonical Orchard NU6.3 instance limbs for one restricted Action
           Verified one 4,992-byte Orchard NU6.3 proof with official and product verifiers
           Rejected the Orchard NU6.3 proof with a changed canonical anchor
           EXPECTED
-          then
-            echo 'Expected exactly three Orchard NU6.3 restricted Action markers' >&2
+          if [[ "$ORCHARD_NU63_ACTION_MODE" == native-prove ]]; then
+            cat >> "$expected" <<'EXPECTED'
+          Matched one 1,716-byte Orchard NU6.3 witness to its canonical 320-byte statement and checked codec guards
+          Verified one 4,992-byte native Orchard NU6.3 proof with product and official verifiers
+          Rejected the native Orchard NU6.3 proof with a changed canonical anchor
+          EXPECTED
+          fi
+          if ! cmp -s "$stdout" "$expected"; then
+            echo 'Unexpected Orchard NU6.3 restricted Action markers' >&2
             exit 1
           fi
           cat "$stdout"

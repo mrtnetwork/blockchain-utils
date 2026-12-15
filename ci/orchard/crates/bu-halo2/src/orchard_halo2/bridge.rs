@@ -7,6 +7,23 @@ use crate::orchard_halo2::error::OrchardError;
 use crate::orchard_halo2::field::PallasFp;
 use crate::orchard_halo2::orchard::circuit::OrchardProtocolVersion;
 use crate::orchard_halo2::orchard::prover::DefaultOrchardProver;
+#[cfg(feature = "native-prove-oracle")]
+use crate::orchard_halo2::{
+    curve::PallasAffine,
+    field::VestaFq,
+    orchard::{
+        circuit::OrchardCircuit,
+        prover::{OrchardBatchProofInputs, OrchardBatchProofParams},
+    },
+    rng::ChaChaBlindRng,
+};
+
+#[cfg(feature = "native-prove-oracle")]
+/// Size of one packed circuit blob.
+pub const CIRCUIT_BLOB_LEN: usize = 1716;
+#[cfg(feature = "native-prove-oracle")]
+/// Blinding seed bytes per prove call.
+pub const SEED_LEN: usize = 32;
 
 /// Instance limbs per action (single column).
 pub const INSTANCE_LIMBS: usize = 10;
@@ -38,6 +55,106 @@ fn flag_limb(flag: bool) -> [u8; 32] {
 fn fp_le(b: &[u8]) -> Result<PallasFp, OrchardError> {
     let a: &[u8; 32] = b.try_into().map_err(|_| OrchardError::InvalidLength)?;
     PallasFp::from_le_array(a).map_err(OrchardError::from)
+}
+
+#[cfg(feature = "native-prove-oracle")]
+fn take<'a>(b: &'a [u8], n: usize, off: &mut usize) -> Result<&'a [u8], OrchardError> {
+    let end = off.checked_add(n).ok_or(OrchardError::InvalidLength)?;
+    let s = b.get(*off..end).ok_or(OrchardError::InvalidLength)?;
+    *off = end;
+    Ok(s)
+}
+
+#[cfg(feature = "native-prove-oracle")]
+fn u32le(b: &[u8]) -> Result<u32, OrchardError> {
+    b.try_into()
+        .map(u32::from_le_bytes)
+        .map_err(|_| OrchardError::InvalidLength)
+}
+
+#[cfg(feature = "native-prove-oracle")]
+fn u64le(b: &[u8]) -> Result<u64, OrchardError> {
+    b.try_into()
+        .map(u64::from_le_bytes)
+        .map_err(|_| OrchardError::InvalidLength)
+}
+
+#[cfg(feature = "native-prove-oracle")]
+fn fq_le(b: &[u8]) -> Result<VestaFq, OrchardError> {
+    let a: &[u8; 32] = b.try_into().map_err(|_| OrchardError::InvalidLength)?;
+    VestaFq::from_le_array(a).map_err(OrchardError::from)
+}
+
+#[cfg(feature = "native-prove-oracle")]
+fn pt_xy(b: &[u8]) -> Result<PallasAffine, OrchardError> {
+    if b.len() != 64 {
+        return Err(OrchardError::InvalidLength);
+    }
+    let mut x = [0u8; 32];
+    let mut y = [0u8; 32];
+    x.copy_from_slice(&b[..32]);
+    y.copy_from_slice(&b[32..]);
+    PallasAffine::from_le_xy(x, y).map_err(OrchardError::from)
+}
+
+/// Decode one 1716-byte circuit blob (all witness fields `Some`).
+#[cfg(feature = "native-prove-oracle")]
+pub fn parse_circuit(
+    blob: &[u8],
+    version: OrchardProtocolVersion,
+) -> Result<OrchardCircuit, OrchardError> {
+    if blob.len() != CIRCUIT_BLOB_LEN {
+        return Err(OrchardError::InvalidLength);
+    }
+    let mut o = 0usize;
+    let path_raw = take(blob, 1024, &mut o)?;
+    let mut path = Vec::with_capacity(32);
+    for i in 0..32 {
+        path.push(fp_le(&path_raw[i * 32..(i + 1) * 32])?);
+    }
+    let pos = u32le(take(blob, 4, &mut o)?)? as usize;
+    let gd_old = pt_xy(take(blob, 64, &mut o)?)?;
+    let pkd_old = pt_xy(take(blob, 64, &mut o)?)?;
+    let v_old = u64le(take(blob, 8, &mut o)?)?;
+    let rho_old = fp_le(take(blob, 32, &mut o)?)?;
+    let psi_old = fp_le(take(blob, 32, &mut o)?)?;
+    let rcm_old = fq_le(take(blob, 32, &mut o)?)?;
+    let cm_old = pt_xy(take(blob, 64, &mut o)?)?;
+    let alpha = fq_le(take(blob, 32, &mut o)?)?;
+    let ak = pt_xy(take(blob, 64, &mut o)?)?;
+    let nk = fp_le(take(blob, 32, &mut o)?)?;
+    let rivk = fq_le(take(blob, 32, &mut o)?)?;
+    let gd_new = pt_xy(take(blob, 64, &mut o)?)?;
+    let pkd_new = pt_xy(take(blob, 64, &mut o)?)?;
+    let v_new = u64le(take(blob, 8, &mut o)?)?;
+    let psi_new = fp_le(take(blob, 32, &mut o)?)?;
+    let rcm_new = fq_le(take(blob, 32, &mut o)?)?;
+    let rcv = fq_le(take(blob, 32, &mut o)?)?;
+    if o != CIRCUIT_BLOB_LEN {
+        return Err(OrchardError::Internal);
+    }
+    Ok(OrchardCircuit {
+        path: Some(path),
+        pos: Some(pos),
+        gd_old: Some(gd_old),
+        pkd_old: Some(pkd_old),
+        v_old: Some(v_old),
+        rho_old: Some(rho_old),
+        psi_old: Some(psi_old),
+        rcm_old: Some(rcm_old),
+        cm_old: Some(cm_old),
+        alpha: Some(alpha),
+        ak: Some(ak),
+        nk: Some(nk),
+        rivk: Some(rivk),
+        gd_new: Some(gd_new),
+        pkd_new: Some(pkd_new),
+        v_new: Some(v_new),
+        psi_new: Some(psi_new),
+        rcm_new: Some(rcm_new),
+        rcv: Some(rcv),
+        version,
+    })
 }
 
 /// Decode `n * 320` instance bytes into per-action single columns,
@@ -77,6 +194,37 @@ pub fn build_prover(version: OrchardProtocolVersion) -> Result<DefaultOrchardPro
     use crate::orchard_halo2::crypto_context::DefaultCryptoContext;
     DefaultOrchardProver::build(&DefaultCryptoContext, version, CIRCUIT_K)
         .map_err(|_| OrchardError::Internal)
+}
+
+#[cfg(feature = "native-prove-oracle")]
+/// Prove N actions. `circuits` = concatenated 1716-byte blobs.
+pub fn create_proof(
+    prover: &DefaultOrchardProver,
+    circuits_blob: &[u8],
+    seed: &[u8; SEED_LEN],
+    version: OrchardProtocolVersion,
+    instances: Vec<Vec<PallasFp>>,
+) -> Result<Vec<u8>, OrchardError> {
+    if !circuits_blob.len().is_multiple_of(CIRCUIT_BLOB_LEN) || circuits_blob.is_empty() {
+        return Err(OrchardError::InvalidLength);
+    }
+    let n = circuits_blob.len() / CIRCUIT_BLOB_LEN;
+    if instances.len() != n {
+        return Err(OrchardError::InvalidLength);
+    }
+    let mut args = Vec::with_capacity(n);
+    for (i, chunk) in circuits_blob.chunks(CIRCUIT_BLOB_LEN).enumerate() {
+        let circuit = parse_circuit(chunk, version)?;
+        let inst = instances.get(i).ok_or(OrchardError::InvalidLength)?.clone();
+        args.push(OrchardBatchProofInputs {
+            circuit,
+            instance: vec![inst],
+        });
+    }
+    let mut rng = ChaChaBlindRng::from_seed(seed);
+    prover
+        .create_orchard_proof(&OrchardBatchProofParams { args }, &mut rng)
+        .map_err(|_| OrchardError::ProveFailed)
 }
 
 /// Verify a proof against per-action single-column instances.

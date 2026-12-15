@@ -14,3 +14,6 @@ pub mod error;
 pub mod multicore;
 
 pub use error::{Error, Result};
+
+#[cfg(feature = "native-prove-oracle")]
+pub mod rng;
