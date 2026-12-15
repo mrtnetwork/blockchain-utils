@@ -27,6 +27,7 @@ fn main() -> Result<()> {
     match (arguments.next().as_deref(), arguments.next()) {
         (None, None) => {}
         (Some("upgrade"), None) => return reference::upgrade::run(),
+        (Some("upgrade-v1"), None) => return reference::upgrade::v1::run(),
         (Some("upgrade-native-c"), None) => return reference::upgrade::native::run(),
         (Some("upgrade-wasm-material"), Some(path)) if arguments.next().is_none() => {
             return reference::upgrade::wasm::material(path.as_ref());

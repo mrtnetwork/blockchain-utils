@@ -20,6 +20,7 @@ use super::{
 };
 
 pub(crate) mod native;
+pub(crate) mod v1;
 pub(crate) mod wasm;
 
 const SEED: u64 = 110;
@@ -62,6 +63,26 @@ const INCLUSION_PUBLIC: [&str; 6] = [
     "f1e38f0000000000000000000000000000000000000000000000000000000000",
 ];
 
+struct FixturePins {
+    record_version: CreditsRecordVersion,
+    request_seed: u64,
+    consumed_commitment: &'static str,
+    transition_id: &'static str,
+    execution_id: &'static str,
+    main_public: &'static [&'static str; 14],
+    inclusion_public: &'static [&'static str; 6],
+}
+
+const V0_PINS: FixturePins = FixturePins {
+    record_version: CreditsRecordVersion::V0,
+    request_seed: SEED,
+    consumed_commitment: CONSUMED_COMMITMENT,
+    transition_id: TRANSITION_ID,
+    execution_id: EXECUTION_ID,
+    main_public: &MAIN_PUBLIC,
+    inclusion_public: &INCLUSION_PUBLIC,
+};
+
 fn pinned_bytes(hex: &str) -> Result<[u8; 32]> {
     ensure!(hex.len() == 64 && hex.is_ascii());
     let mut bytes = [0; 32];
@@ -87,6 +108,14 @@ fn fixture<T>(
     process: &Process<N>,
     inspect: impl FnOnce(&UpgradePackageInputs<'_>) -> Result<T>,
 ) -> Result<(PreparedUpgradePackage, Execution<N>, Transaction<N>, T)> {
+    fixture_with_pins(process, &V0_PINS, inspect)
+}
+
+fn fixture_with_pins<T>(
+    process: &Process<N>,
+    pins: &FixturePins,
+    inspect: impl FnOnce(&UpgradePackageInputs<'_>) -> Result<T>,
+) -> Result<(PreparedUpgradePackage, Execution<N>, Transaction<N>, T)> {
     ensure!(N::INCLUSION_UPGRADE_HEIGHT()?.checked_add(1) == Some(UPGRADE_HEIGHT));
     ensure!(CREATION_HEIGHT.checked_add(1) == Some(UPGRADE_HEIGHT));
     let key = PrivateKey::<N>::try_from(Field::from_u64(1))?;
@@ -96,23 +125,29 @@ fn fixture<T>(
         BALANCE,
         Scalar::from_field_lossy(&Field::from_u64(5)),
     )?;
-    let consumed = Record::<N, Plaintext<N>>::from_plaintext(
-        material.owner().clone(),
-        material.data().clone(),
-        *material.nonce(),
-        U8::new(0),
-    )?;
+    let consumed = match pins.record_version {
+        CreditsRecordVersion::V0 => Record::<N, Plaintext<N>>::from_plaintext(
+            material.owner().clone(),
+            material.data().clone(),
+            *material.nonce(),
+            U8::new(0),
+        )?,
+        CreditsRecordVersion::V1 => {
+            ensure!(**material.version() == 1 && canonical(&material)?.first() == Some(&3));
+            material
+        }
+    };
     let request = sign(
         &key,
         UPGRADE,
         vec![Value::Record(consumed.clone())],
         &["credits.record"],
-        SEED,
+        pins.request_seed,
     )?;
     let [InputID::Record(commitment, _, _, serial, tag)] = request.input_ids() else {
         anyhow::bail!("expected one record authorization");
     };
-    ensure!(field(commitment)?.ct_eq(&pinned_field(CONSUMED_COMMITMENT)?) == 1);
+    ensure!(field(commitment)?.ct_eq(&pinned_field(pins.consumed_commitment)?) == 1);
 
     let output_nonce = N::hash_to_scalar_psd2(&[*request.tvk(), Field::from_u64(2)])?;
     let future = Future::new(
@@ -141,13 +176,13 @@ fn fixture<T>(
     ensure!((serial_id, tag_id) == (serial, tag));
     let main_wire = canonical(&reference)?;
     ensure!(canonical(&evaluated)? == main_wire && main_wire.len() == 504);
-    ensure!(field(reference.id())?.ct_eq(&pinned_field(TRANSITION_ID)?) == 1);
-    public_fields_match(&main_public, &MAIN_PUBLIC)?;
+    ensure!(field(reference.id())?.ct_eq(&pinned_field(pins.transition_id)?) == 1);
+    public_fields_match(&main_public, pins.main_public)?;
 
     let path = membership::verified_global_path(*commitment, CREATION_HEIGHT)?;
     ensure!(*path.block_path().leaf_index() == u64::from(CREATION_HEIGHT));
     let root = path.global_state_root();
-    let trusted_root = pinned_field(INCLUSION_PUBLIC[1])?;
+    let trusted_root = pinned_field(pins.inclusion_public[1])?;
     ensure!(field(&root)?.ct_eq(&trusted_root) == 1);
     let local_root = *N::merkle_tree_bhp::<5>(&[])?.root();
     let inclusion_public = [
@@ -158,14 +193,14 @@ fn fixture<T>(
         field(&Field::<N>::from_u64(0))?,
         field(&Field::<N>::from_u64(u64::from(UPGRADE_HEIGHT)))?,
     ];
-    public_fields_match(&inclusion_public, &INCLUSION_PUBLIC)?;
+    public_fields_match(&inclusion_public, pins.inclusion_public)?;
 
     let execution = Execution::from([reference].into_iter(), root, None)?;
     let transaction = Transaction::from_execution(execution.clone(), None)?;
     let execution_wire = canonical(&execution)?;
     let transaction_wire = canonical(&transaction)?;
     ensure!(execution_wire.len() == 539 && transaction_wire.len() == 574);
-    let expected_id = pinned_field(EXECUTION_ID)?;
+    let expected_id = pinned_field(pins.execution_id)?;
     ensure!(field(&execution.to_execution_id()?)?.ct_eq(&expected_id) == 1);
     ensure!(field(&transaction.id())?.ct_eq(&expected_id) == 1);
 
@@ -175,14 +210,14 @@ fn fixture<T>(
         owner: crate::point(&owner)?,
         microcredits: BALANCE,
         nonce: crate::point(consumed.nonce())?,
-        version: CreditsRecordVersion::V0,
+        version: pins.record_version,
     };
     let state_path = StatePathValue::from_bytes_le(&path.to_bytes_le()?)
         .map_err(|err| anyhow!("decode synthetic state path: {err:?}"))?;
     let inputs = UpgradePackageInputs {
         private_key: &private_key,
         record: &record,
-        request_nonce: field(&Field::<N>::rand(&mut TestRng::from_seed(SEED)))?,
+        request_nonce: field(&Field::<N>::rand(&mut TestRng::from_seed(pins.request_seed)))?,
         state_path: &state_path,
         expected_global_state_root: trusted_root,
     };
@@ -199,13 +234,13 @@ fn fixture<T>(
     ensure!(
         prepared
             .main_transition_id()
-            .ct_eq(&pinned_field(TRANSITION_ID)?)
+            .ct_eq(&pinned_field(pins.transition_id)?)
             == 1
     );
     ensure!(prepared.execution_id().ct_eq(&expected_id) == 1);
     ensure!(prepared.transaction_id().ct_eq(&expected_id) == 1);
-    public_fields_match(prepared.main_public_inputs(), &MAIN_PUBLIC)?;
-    public_fields_match(&prepared.inclusion_public_inputs(), &INCLUSION_PUBLIC)?;
+    public_fields_match(prepared.main_public_inputs(), pins.main_public)?;
+    public_fields_match(&prepared.inclusion_public_inputs(), pins.inclusion_public)?;
     Ok((prepared, execution, transaction, inspect(&inputs)?))
 }
 

@@ -239,6 +239,41 @@ jobs:
           fi
           cat "$run_dir/markers"
 
+  upgrade-v1-proof:
+    if: ${{ contains(github.event.head_commit.message, '[test-upgrade-v1-proof]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify the Mainnet sole-upgrade proof for a V1-encoded record
+        working-directory: ci/aleo/split-proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          run_dir="$(mktemp -d "$RUNNER_TEMP/aleo-upgrade-v1-proof.XXXXXXXX")"
+          trap 'rm -rf -- "$run_dir"' EXIT
+          cat >"$run_dir/expected" <<'EOF'
+          UPGRADE_V1_ORACLE pinned V1 record and unproved wires matched
+          UPGRADE_V1_ORACLE verifier artifacts and SRS authenticated
+          UPGRADE_V1_ORACLE V1-input upgrade proof and fee-absent transaction verified
+          EOF
+          status=0
+          cargo +stable run --release --locked -- upgrade-v1 >"$run_dir/stdout" 2>"$run_dir/stderr" || status=$?
+          sed -n '/^UPGRADE_V1_ORACLE/p' "$run_dir/stdout" >"$run_dir/markers"
+          if (( status != 0 )); then
+            grep -Fxf "$run_dir/expected" "$run_dir/markers" || true
+            printf 'Aleo V1-input upgrade oracle failed (status %d).\n' "$status" >&2
+            exit "$status"
+          fi
+          if ! cmp -s "$run_dir/expected" "$run_dir/markers"; then
+            printf 'Aleo V1-input upgrade oracle markers differed.\n' >&2
+            exit 1
+          fi
+          cat "$run_dir/markers"
+
   upgrade-native-c:
     if: ${{ contains(github.event.head_commit.message, '[test-upgrade-native-c]') }}
     runs-on: ubuntu-latest
