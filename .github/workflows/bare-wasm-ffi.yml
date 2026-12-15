@@ -1,0 +1,63 @@
+name: Bare Wasm FFI capability
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  bare-wasm-ffi:
+    if: ${{ contains(github.event.head_commit.message, '[test-bare-wasm-ffi]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build and check the isolated bare FFI module
+        working-directory: ci/bare-wasm-ffi
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=wasm32-unknown-unknown
+          command -v node >/dev/null
+          installed="$(rustup target list --installed --toolchain stable)"
+          if ! grep -Fxq "$target" <<< "$installed"; then
+            timeout --kill-after=5s 5m rustup target add --toolchain stable "$target"
+            installed="$(rustup target list --installed --toolchain stable)"
+            grep -Fxq "$target" <<< "$installed"
+          fi
+
+          run_dir="$(mktemp -d "$RUNNER_TEMP/bare-wasm-ffi.XXXXXXXX")"
+          trap 'rm -rf -- "$run_dir"' EXIT
+          timeout --kill-after=5s 5m cargo +stable build --offline --locked --release --lib \
+            --target "$target" --no-default-features --features ffi --target-dir "$run_dir/target"
+          artifact="$run_dir/target/$target/release/bu_bare_ffi.wasm"
+          if [[ ! -f "$artifact" || -L "$artifact" ]]; then
+            echo 'Expected a regular bare Wasm module' >&2
+            exit 1
+          fi
+          bytes="$(stat -c '%s' -- "$artifact")"
+          if [[ ! "$bytes" =~ ^[1-9][0-9]{0,6}$ ]] || (( bytes > 1048576 )); then
+            echo 'Bare Wasm module exceeds the allowed size or is empty' >&2
+            exit 1
+          fi
+
+          stdout="$run_dir/smoke.stdout"
+          if ! timeout --kill-after=5s 30s node smoke.mjs "$artifact" > "$stdout"; then
+            cat -- "$stdout"
+            exit 1
+          fi
+          cat -- "$stdout"
+          cat > "$run_dir/expected.stdout" <<'EXPECTED'
+          Verified bare Wasm FFI exports and version/features 1/1/7
+          Verified Ed25519 scalar reduction against BigInt and backed status checks
+          Verified checked RNG seeding and deterministic fills
+          Verified bounded allocation and fresh views after memory growth
+          EXPECTED
+          if ! cmp -s -- "$run_dir/expected.stdout" "$stdout"; then
+            echo 'Expected exactly four distinct bare Wasm FFI result markers' >&2
+            exit 1
+          fi
