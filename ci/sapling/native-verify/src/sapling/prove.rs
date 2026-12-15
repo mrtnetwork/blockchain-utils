@@ -2,8 +2,8 @@
 
 use alloc::vec::Vec;
 use bu_zcash::sapling::{
-    build_output_witness, build_spend_witness, prove_output_with_params, prove_spend_with_params,
-    SaplingOutputBytes, SaplingSpendBytes, GROTH_PROOF_SIZE, MAX_AUTH_PATH,
+    build_output_witness, build_spend_witness, SaplingOutputBytes, SaplingSpendBytes,
+    GROTH_PROOF_SIZE, MAX_AUTH_PATH,
     MAX_OUTPUT_VERIFY_INPUTS, MAX_SPEND_VERIFY_INPUTS, OUTPUT_WITNESS_PACKED_LEN,
     SPEND_WITNESS_PACKED_LEN,
 };
@@ -183,7 +183,7 @@ pub unsafe extern "C" fn bu_sapling_prove(
             if rc != BU_SAPLING_OK {
                 return rc;
             }
-            prove_spend_with_params(params, &full).map(|(out, _)| out)
+            params.prove_spend(&full).map(|(out, _)| out)
         }
         KIND_OUTPUT_U32 => {
             if (*handle).is_spend {
@@ -204,7 +204,7 @@ pub unsafe extern "C" fn bu_sapling_prove(
             if rc != BU_SAPLING_OK {
                 return rc;
             }
-            prove_output_with_params(params, &full).map(|(out, _)| out)
+            params.prove_output(&full).map(|(out, _)| out)
         }
         _ => return BU_SAPLING_ERR_KIND,
     };

@@ -7,6 +7,8 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+#[cfg(feature = "output-prove")]
+use std::rc::Rc;
 
 use wasm_bindgen::prelude::*;
 
@@ -15,17 +17,28 @@ use bu_groth16::groth16::ZcashParameters;
 #[cfg(feature = "published-setter")]
 use bu_zcash::sapling::{load_published_parameters, SaplingParameterKind};
 use bu_zcash::sapling::{
-    load_parameters, parse_input_scalars, verify_output_with_params, verify_spend_with_params,
+    load_parameters, parse_input_scalars,
     GROTH_PROOF_SIZE, KIND_OUTPUT, KIND_SPEND, MAX_OUTPUT_VERIFY_INPUTS, MAX_SPEND_VERIFY_INPUTS,
 };
 
+#[cfg(not(feature = "output-prove"))]
+use bu_zcash::sapling::{verify_output_with_params, verify_spend_with_params};
 #[cfg(feature = "output-prove")]
 use bu_zcash::sapling::{
-    build_output_witness, build_spend_witness, prove_output_with_params, prove_spend_with_params,
-    SaplingOutputBytes, SaplingSpendBytes, MAX_AUTH_PATH, OUTPUT_WITNESS_PACKED_LEN,
+    build_output_witness, build_spend_witness, verify_with_scalars, SaplingOutputBytes,
+    SaplingProvingParameters, SaplingSpendBytes, MAX_AUTH_PATH, OUTPUT_WITNESS_PACKED_LEN,
     SPEND_WITNESS_PACKED_LEN,
 };
 
+#[cfg(feature = "output-prove")]
+type ParamsEntry = (SaplingProvingParameters, bool);
+
+#[cfg(feature = "output-prove")]
+thread_local! {
+    static PARAMS: RefCell<HashMap<u32, Rc<ParamsEntry>>> = RefCell::new(HashMap::new());
+}
+
+#[cfg(not(feature = "output-prove"))]
 thread_local! {
     static PARAMS: RefCell<HashMap<u32, (ZcashParameters, bool)>> =
         RefCell::new(HashMap::new());
@@ -134,6 +147,22 @@ fn parse_output_witness(buf: &[u8]) -> Result<SaplingOutputBytes, JsValue> {
     })
 }
 
+#[cfg(feature = "output-prove")]
+fn lookup_params(handle: u32) -> Option<Rc<ParamsEntry>> {
+    PARAMS.with(|m| m.borrow().get(&handle).cloned())
+}
+
+#[cfg(feature = "output-prove")]
+fn with_params<T>(
+    handle: u32,
+    f: impl FnOnce(&ParamsEntry) -> Result<T, JsValue>,
+) -> Result<T, JsValue> {
+    // The operation keeps the key alive after the table borrow ends.
+    let params = lookup_params(handle).ok_or_else(|| JsValue::from_str("bad params handle"))?;
+    f(&params)
+}
+
+#[cfg(not(feature = "output-prove"))]
 fn with_params<T>(
     handle: u32,
     f: impl FnOnce(&(ZcashParameters, bool)) -> Result<T, JsValue>,
@@ -154,6 +183,17 @@ fn scalar_le_bytes(s: &bu_curves::curve::bls::Scalar) -> [u8; 32] {
     b
 }
 
+#[cfg(feature = "output-prove")]
+fn store_params(loaded: ZcashParameters, is_spend: bool) -> u32 {
+    let params = Rc::new((SaplingProvingParameters::from_decoded(loaded), is_spend));
+    let id = alloc_id();
+    PARAMS.with(|m| {
+        m.borrow_mut().insert(id, params);
+    });
+    id
+}
+
+#[cfg(not(feature = "output-prove"))]
 fn store_params(loaded: ZcashParameters, is_spend: bool) -> u32 {
     let id = alloc_id();
     PARAMS.with(|m| {
@@ -165,16 +205,14 @@ fn store_params(loaded: ZcashParameters, is_spend: bool) -> u32 {
 /// Load Spend ceremony params bytes; returns a handle. Err `bad params` on parse failure.
 #[wasm_bindgen(js_name = saplingSetSpendParams)]
 pub fn sapling_set_spend_params(params: &[u8]) -> Result<u32, JsValue> {
-    let bytes = copy(params);
-    let loaded = load_parameters(&bytes, false).map_err(|_| JsValue::from_str("bad params"))?;
+    let loaded = load_parameters(params, false).map_err(|_| JsValue::from_str("bad params"))?;
     Ok(store_params(loaded, true))
 }
 
 /// Load Output ceremony params bytes; returns a handle. Err `bad params` on parse failure.
 #[wasm_bindgen(js_name = saplingSetOutputParams)]
 pub fn sapling_set_output_params(params: &[u8]) -> Result<u32, JsValue> {
-    let bytes = copy(params);
-    let loaded = load_parameters(&bytes, false).map_err(|_| JsValue::from_str("bad params"))?;
+    let loaded = load_parameters(params, false).map_err(|_| JsValue::from_str("bad params"))?;
     Ok(store_params(loaded, false))
 }
 
@@ -199,9 +237,7 @@ pub fn sapling_set_published_params(kind: u32, params: &[u8]) -> Result<u32, JsV
 /// Free a params handle.
 #[wasm_bindgen(js_name = saplingParamsFree)]
 pub fn sapling_params_free(handle: u32) {
-    PARAMS.with(|m| {
-        m.borrow_mut().remove(&handle);
-    });
+    drop(PARAMS.with(|m| m.borrow_mut().remove(&handle)));
 }
 
 /// Prove under a params handle (`kind` 0 Spend / 1 Output); returns `proof_len_u32le ‖ proof ‖ inputs`.
@@ -218,7 +254,7 @@ pub fn sapling_prove(handle: u32, kind: u32, witness: &[u8]) -> Result<Vec<u8>, 
             let w = parse_spend_witness(&buf)?;
             let full = build_spend_witness(&w).map_err(|_| JsValue::from_str("bad witness"))?;
             let (out, _) =
-                prove_spend_with_params(params, &full).map_err(|_| JsValue::from_str("prove"))?;
+                params.prove_spend(&full).map_err(|_| JsValue::from_str("prove"))?;
             let mut packed =
                 Vec::with_capacity(4 + GROTH_PROOF_SIZE + out.public_inputs.len() * 32);
             packed.extend_from_slice(&(out.proof.len() as u32).to_le_bytes());
@@ -235,7 +271,7 @@ pub fn sapling_prove(handle: u32, kind: u32, witness: &[u8]) -> Result<Vec<u8>, 
             let w = parse_output_witness(&buf)?;
             let full = build_output_witness(&w);
             let (out, _) =
-                prove_output_with_params(params, &full).map_err(|_| JsValue::from_str("prove"))?;
+                params.prove_output(&full).map_err(|_| JsValue::from_str("prove"))?;
             let mut packed =
                 Vec::with_capacity(4 + GROTH_PROOF_SIZE + out.public_inputs.len() * 32);
             packed.extend_from_slice(&(out.proof.len() as u32).to_le_bytes());
@@ -276,7 +312,11 @@ pub fn sapling_verify(
             }
             let scalars =
                 parse_input_scalars(&limbs).map_err(|_| JsValue::from_str("bad inputs"))?;
-            Ok(verify_spend_with_params(params, &proof_arr, &scalars).is_ok())
+            #[cfg(feature = "output-prove")]
+            let result = verify_with_scalars(params.verifying_key(), &proof_arr, &scalars);
+            #[cfg(not(feature = "output-prove"))]
+            let result = verify_spend_with_params(params, &proof_arr, &scalars);
+            Ok(result.is_ok())
         }
         k if k == KIND_OUTPUT as u32 => {
             if *is_spend || inst_bytes.len() != MAX_OUTPUT_VERIFY_INPUTS * 32 {
@@ -288,7 +328,11 @@ pub fn sapling_verify(
             }
             let scalars =
                 parse_input_scalars(&limbs).map_err(|_| JsValue::from_str("bad inputs"))?;
-            Ok(verify_output_with_params(params, &proof_arr, &scalars).is_ok())
+            #[cfg(feature = "output-prove")]
+            let result = verify_with_scalars(params.verifying_key(), &proof_arr, &scalars);
+            #[cfg(not(feature = "output-prove"))]
+            let result = verify_output_with_params(params, &proof_arr, &scalars);
+            Ok(result.is_ok())
         }
         _ => Err(JsValue::from_str("bad kind")),
     })
@@ -300,7 +344,7 @@ pub fn sapling_has_spend_params(handle: u32) -> bool {
     PARAMS.with(|m| {
         m.borrow()
             .get(&handle)
-            .map(|(_, is_spend)| *is_spend)
+            .map(|entry| entry.1)
             .unwrap_or(false)
     })
 }
@@ -311,7 +355,7 @@ pub fn sapling_has_output_params(handle: u32) -> bool {
     PARAMS.with(|m| {
         m.borrow()
             .get(&handle)
-            .map(|(_, is_spend)| !is_spend)
+            .map(|entry| !entry.1)
             .unwrap_or(false)
     })
 }

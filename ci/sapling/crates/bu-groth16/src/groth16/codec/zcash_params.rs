@@ -58,16 +58,18 @@ impl BellmanVerifyingKey {
         Ok(out)
     }
 
-    /// Decode Bellman VK; `checked` rejects the point at infinity (Bellman default).
+    /// Decode the Bellman verifying-key prefix and return its length in bytes.
+    /// With `checked`, every point must be finite, on its curve, and in the
+    /// prime-order subgroup. Use `checked = false` only for trusted bytes.
     pub fn decode(bytes: &[u8], checked: bool) -> Groth16Result<(Self, usize)> {
         let mut off = 0usize;
-        let alpha_g1 = read_g1(bytes, &mut off, checked)?;
-        let beta_g1 = read_g1(bytes, &mut off, checked)?;
-        let beta_g2 = read_g2(bytes, &mut off, checked)?;
-        let gamma_g2 = read_g2(bytes, &mut off, checked)?;
-        let delta_g1 = read_g1(bytes, &mut off, checked)?;
-        let delta_g2 = read_g2(bytes, &mut off, checked)?;
-        let ic = read_g1_vec(bytes, &mut off, checked)?;
+        let alpha_g1 = read_vk_g1(bytes, &mut off, checked)?;
+        let beta_g1 = read_vk_g1(bytes, &mut off, checked)?;
+        let beta_g2 = read_vk_g2(bytes, &mut off, checked)?;
+        let gamma_g2 = read_vk_g2(bytes, &mut off, checked)?;
+        let delta_g1 = read_vk_g1(bytes, &mut off, checked)?;
+        let delta_g2 = read_vk_g2(bytes, &mut off, checked)?;
+        let ic = read_point_vec(bytes, &mut off, checked, G1_U, read_vk_g1)?;
         if ic.is_empty() {
             return Err(Groth16Error::InvalidLength);
         }
@@ -120,6 +122,8 @@ impl ZcashParameters {
     }
 
     /// Decode the Sapling-style parameters prefix, accepting a trailing suffix.
+    /// With `checked`, the verifying key gets curve and subgroup validation.
+    /// Query tables require trusted bytes in both modes.
     pub fn decode(bytes: &[u8], checked: bool) -> Groth16Result<Self> {
         let (vk, mut off) = BellmanVerifyingKey::decode(bytes, checked)?;
         let h = read_g1_vec(bytes, &mut off, checked)?;
@@ -145,11 +149,15 @@ impl ZcashParameters {
     #[cfg(feature = "groth16-prover")]
     pub fn into_proving_key(self) -> crate::groth16::ProvingKeyBls {
         use crate::groth16::ProvingKeyBls;
+        let domain_size = self.domain_size();
+        let vk = self.vk;
+        let verifying_key =
+            VerifyingKey::new(vk.alpha_g1, vk.beta_g2, vk.gamma_g2, vk.delta_g2, vk.ic);
         ProvingKeyBls::from_queries(
-            self.vk.to_verifying_key(),
-            self.domain_size(),
-            self.vk.delta_g1,
-            self.vk.beta_g1,
+            verifying_key,
+            domain_size,
+            vk.delta_g1,
+            vk.beta_g1,
             self.a,
             self.b_g1,
             self.b_g2,
@@ -244,6 +252,22 @@ fn read_g2(bytes: &[u8], off: &mut usize, checked: bool) -> Groth16Result<G2Poin
     // 192-byte uncompressed decoder does not check the curve equation.
     let p = G2Point::from_bytes(raw).map_err(|_| Groth16Error::InvalidPoint)?;
     if checked && p.ct_is_identity() == 1 {
+        return Err(Groth16Error::InvalidPoint);
+    }
+    Ok(p)
+}
+
+fn read_vk_g1(bytes: &[u8], off: &mut usize, checked: bool) -> Groth16Result<G1Point> {
+    let p = read_g1(bytes, off, false)?;
+    if checked && !p.is_valid_nonidentity() {
+        return Err(Groth16Error::InvalidPoint);
+    }
+    Ok(p)
+}
+
+fn read_vk_g2(bytes: &[u8], off: &mut usize, checked: bool) -> Groth16Result<G2Point> {
+    let p = read_g2(bytes, off, false)?;
+    if checked && !p.is_valid_nonidentity() {
         return Err(Groth16Error::InvalidPoint);
     }
     Ok(p)

@@ -1,4 +1,4 @@
-//! One depth-32 Spend ceremony proof through the existing native C ABI.
+//! Synthetic depth-32 Spend ceremony proving through the existing native C ABI.
 
 use std::ptr::{null_mut, NonNull};
 
@@ -7,6 +7,9 @@ use bu_core::ct::ct_zeroize;
 use bu_zcash::sapling::{
     build_spend_witness, SaplingSpendBytes, SpendWitness, MAX_AUTH_PATH, SPEND_WITNESS_PACKED_LEN,
 };
+
+#[cfg(feature = "published-setter")]
+use super::{check_proof, Setter, OUTPUT, OUTPUT_BYTES};
 
 use super::rng::{bu_rng_is_seeded, bu_rng_seed, BU_RNG_OK};
 use super::sapling::{bu_sapling_set_spend_params, prove::bu_sapling_prove, BU_SAPLING_OK};
@@ -44,14 +47,16 @@ fn check_payment_key(witness: &SpendWitness) -> Result<()> {
     Ok(())
 }
 
+type ProofResult = (
+    [u8; GROTH_PROOF_SIZE],
+    [[u8; FIELD_BYTES]; MAX_SPEND_VERIFY_INPUTS],
+);
+
 pub fn prove_spend(
     authenticated_parameters: &[u8],
     witness: &SpendWitness,
     fixture_seed: &[u8; 32],
-) -> Result<(
-    [u8; GROTH_PROOF_SIZE],
-    [[u8; FIELD_BYTES]; MAX_SPEND_VERIFY_INPUTS],
-)> {
+) -> Result<ProofResult> {
     check_payment_key(witness)?;
 
     let mut raw = null_mut();
@@ -69,6 +74,32 @@ pub fn prove_spend(
     )?;
     let handle = Handle(NonNull::new(raw).context("Spend setter returned a null handle")?);
 
+    seed(fixture_seed)?;
+    prove_with_owner(&handle, witness)
+}
+
+#[cfg(feature = "published-setter")]
+pub fn prove_spend_repeated(
+    authenticated_parameters: &[u8],
+    witness: &SpendWitness,
+    fixture_seed: &[u8; 32],
+) -> Result<[ProofResult; 2]> {
+    check_payment_key(witness)?;
+    let handle = Handle::load(authenticated_parameters, &Setter::Published(SPEND))?;
+    seed(fixture_seed)?;
+    let mut results = [(
+        [0; GROTH_PROOF_SIZE],
+        [[0; FIELD_BYTES]; MAX_SPEND_VERIFY_INPUTS],
+    ); 2];
+    for (proof, public) in &mut results {
+        (*proof, *public) = prove_with_owner(&handle, witness)?;
+        check_proof(&handle, SPEND, OUTPUT, OUTPUT_BYTES, proof, public)?;
+    }
+    // Handle's Drop calls the matching C free once, after both proofs and checks.
+    Ok(results)
+}
+
+fn seed(fixture_seed: &[u8; 32]) -> Result<()> {
     ensure!(
         bu_rng_is_seeded() == 0,
         "Spend proof requires a fresh fixture RNG"
@@ -77,8 +108,10 @@ pub fn prove_spend(
         unsafe { bu_rng_seed(fixture_seed.as_ptr(), fixture_seed.len()) },
         BU_RNG_OK,
         "seed the Spend fixture RNG",
-    )?;
+    )
+}
 
+fn prove_with_owner(handle: &Handle, witness: &SpendWitness) -> Result<ProofResult> {
     let mut packed = [0u8; SPEND_WITNESS_PACKED_LEN];
     let (value, rest) = packed.split_at_mut(size_of::<u64>());
     value.copy_from_slice(&witness.value.to_le_bytes());

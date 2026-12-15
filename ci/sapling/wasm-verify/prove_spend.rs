@@ -1,4 +1,4 @@
-//! Transport for one synthetic Sapling Spend proof through compiled WASM.
+//! Job-local transport for synthetic Sapling Spend proving through compiled WASM.
 
 use std::io::{Error, ErrorKind, Result};
 
@@ -77,14 +77,34 @@ fn pack_witness(packed: &mut [u8; SPEND_WITNESS_PACKED_LEN], witness: &SpendWitn
     anchor.copy_from_slice(&witness.anchor);
 }
 
+type ProofResult = (
+    [u8; GROTH_PROOF_SIZE],
+    [[u8; FIELD_BYTES]; MAX_SPEND_VERIFY_INPUTS],
+);
+
+#[cfg(not(feature = "prepared-reuse"))]
 pub(crate) fn prove(
+    parameters: &[u8],
+    witness: SpendWitness,
+    fixture_seed: &[u8; 32],
+) -> Result<ProofResult> {
+    prove_with_owner::<1>(parameters, witness, fixture_seed).map(|[proof]| proof)
+}
+
+#[cfg(feature = "prepared-reuse")]
+pub(crate) fn prove_repeated(
+    parameters: &[u8],
+    witness: SpendWitness,
+    fixture_seed: &[u8; 32],
+) -> Result<[ProofResult; 2]> {
+    prove_with_owner::<2>(parameters, witness, fixture_seed)
+}
+
+fn prove_with_owner<const N: usize>(
     parameters: &[u8],
     mut witness: SpendWitness,
     fixture_seed: &[u8; 32],
-) -> Result<(
-    [u8; GROTH_PROOF_SIZE],
-    [[u8; FIELD_BYTES]; MAX_SPEND_VERIFY_INPUTS],
-)> {
+) -> Result<[ProofResult; N]> {
     let mut packed = [0; SPEND_WITNESS_PACKED_LEN];
     let packed_result = check_payment_key(&witness).map(|()| pack_witness(&mut packed, &witness));
     ct_zeroize(&mut witness.rcv);
@@ -101,10 +121,13 @@ pub(crate) fn prove(
             ));
         }
         let mut command = process::node_command("prove-spend.cjs")?;
+        if N == 2 {
+            command.arg("--reuse");
+        }
         process::exchange(
             &mut command,
             &[b"SAPS\x01", parameters, &seed, &packed],
-            RESULT_BYTES,
+            N * RESULT_BYTES,
             "Spend prover",
         )
     });
@@ -112,13 +135,30 @@ pub(crate) fn prove(
     ct_zeroize(&mut packed);
 
     let received = received?;
-    if received.len() != RESULT_BYTES || received[..4] != (GROTH_PROOF_SIZE as u32).to_le_bytes() {
+    if received.len() != N * RESULT_BYTES {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "wrong WASM Spend result width",
+        ));
+    }
+    let mut results = [(
+        [0; GROTH_PROOF_SIZE],
+        [[0; FIELD_BYTES]; MAX_SPEND_VERIFY_INPUTS],
+    ); N];
+    for (frame, result) in received.chunks_exact(RESULT_BYTES).zip(&mut results) {
+        *result = read_result(frame)?;
+    }
+    Ok(results)
+}
+
+fn read_result(frame: &[u8]) -> Result<ProofResult> {
+    if frame[..4] != (GROTH_PROOF_SIZE as u32).to_le_bytes() {
         return Err(Error::new(
             ErrorKind::InvalidData,
             "wrong WASM Spend proof frame",
         ));
     }
-    let (proof, inputs) = received[4..].split_at(GROTH_PROOF_SIZE);
+    let (proof, inputs) = frame[4..].split_at(GROTH_PROOF_SIZE);
     let proof = proof.try_into().expect("fixed proof width");
     let inputs = inputs
         .as_chunks::<FIELD_BYTES>()

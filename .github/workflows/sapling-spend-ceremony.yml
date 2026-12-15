@@ -17,16 +17,18 @@ jobs:
           || contains(github.event.head_commit.message, '[test-sapling-published-loader]')
           || contains(github.event.head_commit.message, '[test-sapling-published-bridges]')
           || contains(github.event.head_commit.message, '[test-sapling-published-lean]')
-          || contains(github.event.head_commit.message, '[test-sapling-wasm-prove-spend]') }}
+          || contains(github.event.head_commit.message, '[test-sapling-wasm-prove-spend]')
+          || contains(github.event.head_commit.message, '[test-sapling-prepared-reuse]') }}
     env:
       SAPLING_VERIFY_MODE: >-
-        ${{ contains(github.event.head_commit.message, '[test-sapling-wasm-prove-spend]') && 'wasm-prove-spend'
+        ${{ contains(github.event.head_commit.message, '[test-sapling-prepared-reuse]') && 'prepared-reuse'
+            || (contains(github.event.head_commit.message, '[test-sapling-wasm-prove-spend]') && 'wasm-prove-spend'
             || (contains(github.event.head_commit.message, '[test-sapling-published-lean]') && 'published-lean'
                 || (contains(github.event.head_commit.message, '[test-sapling-published-bridges]') && 'published-bridges'
                     || (contains(github.event.head_commit.message, '[test-sapling-published-loader]') && 'published-loader'
                         || (contains(github.event.head_commit.message, '[test-sapling-native-prove-spend]') && 'native-prove'
                             || (contains(github.event.head_commit.message, '[test-sapling-wasm-verify]') && 'wasm'
-                                || (contains(github.event.head_commit.message, '[test-sapling-native-verify]') && 'native' || 'ceremony')))))) }}
+                                || (contains(github.event.head_commit.message, '[test-sapling-native-verify]') && 'native' || 'ceremony'))))))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -47,6 +49,7 @@ jobs:
             published-bridges) features=(--features published-bridges) ;;
             published-lean) features=(--features published-lean) ;;
             wasm-prove-spend) features=(--features wasm-prove-spend) ;;
+            prepared-reuse) features=(--features prepared-reuse) ;;
             *) echo 'Invalid Sapling verification mode' >&2; exit 1 ;;
           esac
           run_dir="$(mktemp -d "$RUNNER_TEMP/sapling-spend.XXXXXXXX")"
@@ -55,13 +58,14 @@ jobs:
           expected="$run_dir/expected"
           trap 'rm -rf -- "$run_dir"' EXIT
           if [[ "$SAPLING_VERIFY_MODE" == wasm || "$SAPLING_VERIFY_MODE" == published-bridges ||
-                "$SAPLING_VERIFY_MODE" == published-lean || "$SAPLING_VERIFY_MODE" == wasm-prove-spend ]]; then
+                "$SAPLING_VERIFY_MODE" == published-lean || "$SAPLING_VERIFY_MODE" == wasm-prove-spend ||
+                "$SAPLING_VERIFY_MODE" == prepared-reuse ]]; then
             wasm_options=()
             if [[ "$SAPLING_VERIFY_MODE" == published-bridges ]]; then
               wasm_options=(--published)
             elif [[ "$SAPLING_VERIFY_MODE" == published-lean ]]; then
               wasm_options=(--published-lean)
-            elif [[ "$SAPLING_VERIFY_MODE" == wasm-prove-spend ]]; then
+            elif [[ "$SAPLING_VERIFY_MODE" == wasm-prove-spend || "$SAPLING_VERIFY_MODE" == prepared-reuse ]]; then
               wasm_options=(--prove-spend)
             fi
             bash ../wasm-verify/prepare-node.sh "$run_dir/wasm" "${wasm_options[@]}"
@@ -76,7 +80,6 @@ jobs:
             exit 1
           fi
           cargo +stable run --locked --release "${features[@]}" -- "$parameter_file" > "$stdout"
-          cat "$stdout"
           cat > "$expected" <<'EXPECTED'
           Authenticated Sapling Spend ceremony parameters
           Matched Sapling Spend query tables IC=8 H=131071 L=98638 A=85390 B1=61300 B2=61300
@@ -105,7 +108,18 @@ jobs:
           elif [[ "$SAPLING_VERIFY_MODE" == wasm-prove-spend ]]; then
             printf '%s\n' 'Created a 192-byte Sapling Spend proof through WASM and cross-verified it with 224 public input bytes' >> "$expected"
           fi
+          if [[ "$SAPLING_VERIFY_MODE" == prepared-reuse ]]; then
+            cat > "$expected" <<'EXPECTED'
+          Authenticated Sapling Spend ceremony parameters
+          Matched Sapling Spend query tables IC=8 H=131071 L=98638 A=85390 B1=61300 B2=61300
+          Matched 7 canonical Sapling Spend public inputs
+          Verified two 192-byte Sapling Spend proofs with 224 public input bytes from one authenticated native C owner
+          Verified two 192-byte Sapling Spend proofs with 224 public input bytes from one authenticated generated WASM owner and checked its release
+          Verified all four Sapling Spend proofs with official and lean verifiers and rejected the changed canonical anchor
+          EXPECTED
+          fi
           if ! cmp -s "$stdout" "$expected"; then
             echo "Unexpected Sapling Spend verification markers in $SAPLING_VERIFY_MODE mode" >&2
             exit 1
           fi
+          cat "$stdout"

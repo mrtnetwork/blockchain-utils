@@ -1,4 +1,4 @@
-//! One Output ceremony proof through the existing native C ABI.
+//! Synthetic Output ceremony proving through the existing native C ABI.
 
 use std::ptr::{null_mut, NonNull};
 
@@ -6,18 +6,23 @@ use anyhow::{ensure, Context, Result};
 use bu_core::ct::ct_zeroize;
 use bu_zcash::sapling::{OutputWitness, OUTPUT_WITNESS_PACKED_LEN};
 
+#[cfg(feature = "published-setter")]
+use super::{check_proof, Setter, SPEND, SPEND_BYTES};
+
 use super::rng::{bu_rng_is_seeded, bu_rng_seed, BU_RNG_OK};
 use super::sapling::{bu_sapling_set_output_params, prove::bu_sapling_prove, BU_SAPLING_OK};
 use super::{status, Handle, FIELD_BYTES, GROTH_PROOF_SIZE, MAX_OUTPUT_VERIFY_INPUTS, OUTPUT};
+
+type ProofResult = (
+    [u8; GROTH_PROOF_SIZE],
+    [[u8; FIELD_BYTES]; MAX_OUTPUT_VERIFY_INPUTS],
+);
 
 pub fn prove_output(
     authenticated_parameters: &[u8],
     witness: &OutputWitness,
     fixture_seed: &[u8; 32],
-) -> Result<(
-    [u8; GROTH_PROOF_SIZE],
-    [[u8; FIELD_BYTES]; MAX_OUTPUT_VERIFY_INPUTS],
-)> {
+) -> Result<ProofResult> {
     let mut raw = null_mut();
     // This is the same authenticated parameter buffer as the typed runner.
     status(
@@ -33,6 +38,31 @@ pub fn prove_output(
     )?;
     let handle = Handle(NonNull::new(raw).context("Output setter returned a null handle")?);
 
+    seed(fixture_seed)?;
+    prove_with_owner(&handle, witness)
+}
+
+#[cfg(feature = "published-setter")]
+pub fn prove_output_repeated(
+    authenticated_parameters: &[u8],
+    witness: &OutputWitness,
+    fixture_seed: &[u8; 32],
+) -> Result<[ProofResult; 2]> {
+    let handle = Handle::load(authenticated_parameters, &Setter::Published(OUTPUT))?;
+    seed(fixture_seed)?;
+    let mut results = [(
+        [0; GROTH_PROOF_SIZE],
+        [[0; FIELD_BYTES]; MAX_OUTPUT_VERIFY_INPUTS],
+    ); 2];
+    for (proof, public) in &mut results {
+        (*proof, *public) = prove_with_owner(&handle, witness)?;
+        check_proof(&handle, OUTPUT, SPEND, SPEND_BYTES, proof, public)?;
+    }
+    // Handle's Drop calls the matching C free once, after both proofs and checks.
+    Ok(results)
+}
+
+fn seed(fixture_seed: &[u8; 32]) -> Result<()> {
     ensure!(
         bu_rng_is_seeded() == 0,
         "Output proof requires a fresh fixture RNG"
@@ -41,8 +71,10 @@ pub fn prove_output(
         unsafe { bu_rng_seed(fixture_seed.as_ptr(), fixture_seed.len()) },
         BU_RNG_OK,
         "seed the Output fixture RNG",
-    )?;
+    )
+}
 
+fn prove_with_owner(handle: &Handle, witness: &OutputWitness) -> Result<ProofResult> {
     let mut packed = [0u8; OUTPUT_WITNESS_PACKED_LEN];
     packed[..8].copy_from_slice(&witness.value.to_le_bytes());
     for (field, value) in packed[8..].chunks_exact_mut(FIELD_BYTES).zip([

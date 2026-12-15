@@ -37,7 +37,7 @@ use fixture::{Fixture, INPUT_LABELS};
 const PROOF_BYTES: usize = 192;
 const PUBLIC_FIELDS: usize = 7;
 const ANCHOR_INDEX: usize = 4;
-#[cfg(all(feature = "native-prove", not(feature = "wasm-prove-spend")))]
+#[cfg(feature = "native-prove")]
 const C_PROVE_FIXTURE_SEED: [u8; 32] = [0x6b; 32];
 #[cfg(feature = "wasm-prove-spend")]
 const WASM_PROVE_FIXTURE_SEED: [u8; 32] = [0xb7; 32];
@@ -86,9 +86,11 @@ fn verify_proof_wire(
 
     groth16::verify_proof(official_key, &official, &public)
         .with_context(|| format!("official verification of {writer} Spend proof"))?;
+    #[cfg(not(feature = "prepared-reuse"))]
     println!("Verified 192-byte {writer} Sapling Spend proof with official verifier");
     verify_with_scalars(product_key, wire, &public.map(product_scalar))
         .map_err(|error| anyhow!("product verification of {writer} Spend proof: {error:?}"))?;
+    #[cfg(not(feature = "prepared-reuse"))]
     println!("Verified 192-byte {writer} Sapling Spend proof with product verifier");
 
     let mut changed_public = public;
@@ -184,10 +186,33 @@ fn main() -> Result<()> {
         drop(product_params);
         sapling_native_verify::prove_spend(&loaded.bytes, &product, &C_PROVE_FIXTURE_SEED)?
     };
-    #[cfg(feature = "wasm-prove-spend")]
+    #[cfg(all(feature = "wasm-prove-spend", not(feature = "prepared-reuse")))]
     let (product_wire, product_public_le) = {
         drop(product_params);
         wasm_prove::prove(&loaded.bytes, product, &WASM_PROVE_FIXTURE_SEED)?
+    };
+    #[cfg(feature = "prepared-reuse")]
+    let (product_wire, product_public_le) = {
+        drop(product_params);
+        let c_proofs = sapling_native_verify::prove_spend_repeated(
+            &loaded.bytes, &product, &C_PROVE_FIXTURE_SEED,
+        )?;
+        let wasm_proofs = wasm_prove::prove_repeated(&loaded.bytes, product, &WASM_PROVE_FIXTURE_SEED)?;
+        let expected = public.map(|field| field.to_bytes());
+        let proof_statements = [c_proofs[0], c_proofs[1], wasm_proofs[0], wasm_proofs[1]];
+        for (index, (wire, limbs)) in proof_statements.iter().enumerate() {
+            ensure!(
+                *limbs == expected,
+                "prepared Spend proof public inputs differ from fixture"
+            );
+            ensure!(
+                *wire != official_wire
+                    && proof_statements[..index].iter().all(|(other, _)| other != wire),
+                "prepared Spend proof reused fixture randomness"
+            );
+            verify_proof_wire("repeated", wire, &official_key, &product_key, public)?;
+        }
+        wasm_proofs[0]
     };
     ensure!(
         official_wire != product_wire,
@@ -229,6 +254,7 @@ fn main() -> Result<()> {
         &product_key,
         public,
     )?;
+    #[cfg(not(feature = "prepared-reuse"))]
     verify_proof_wire(
         "product",
         &product_wire,
@@ -236,7 +262,9 @@ fn main() -> Result<()> {
         &product_key,
         public,
     )?;
+    #[cfg(not(feature = "prepared-reuse"))]
     println!("Rejected altered Sapling Spend anchor with both verifiers for both proofs");
+    #[cfg(not(feature = "prepared-reuse"))]
     println!("Verified Sapling Spend ceremony interoperability");
     #[cfg(all(
         feature = "native-verify",
@@ -280,9 +308,15 @@ fn main() -> Result<()> {
     }
     #[cfg(all(feature = "native-prove", not(feature = "wasm-prove-spend")))]
     println!("Created a 192-byte Sapling Spend proof through native C ABI and cross-verified it with 224 public input bytes");
-    #[cfg(feature = "wasm-prove-spend")]
+    #[cfg(all(feature = "wasm-prove-spend", not(feature = "prepared-reuse")))]
     println!("Created a 192-byte Sapling Spend proof through WASM and cross-verified it with 224 public input bytes");
-    #[cfg(feature = "published-loader")]
+    #[cfg(all(feature = "published-loader", not(feature = "prepared-reuse")))]
     println!("Validated published Sapling Spend parameter tables and verified both proofs with the lean key");
+    #[cfg(feature = "prepared-reuse")]
+    {
+        println!("Verified two 192-byte Sapling Spend proofs with 224 public input bytes from one authenticated native C owner");
+        println!("Verified two 192-byte Sapling Spend proofs with 224 public input bytes from one authenticated generated WASM owner and checked its release");
+        println!("Verified all four Sapling Spend proofs with official and lean verifiers and rejected the changed canonical anchor");
+    }
     Ok(())
 }

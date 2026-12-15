@@ -17,16 +17,18 @@ jobs:
           || contains(github.event.head_commit.message, '[test-sapling-published-loader]')
           || contains(github.event.head_commit.message, '[test-sapling-published-bridges]')
           || contains(github.event.head_commit.message, '[test-sapling-published-lean]')
-          || contains(github.event.head_commit.message, '[test-sapling-wasm-prove-output]') }}
+          || contains(github.event.head_commit.message, '[test-sapling-wasm-prove-output]')
+          || contains(github.event.head_commit.message, '[test-sapling-prepared-reuse]') }}
     env:
       SAPLING_VERIFY_MODE: >-
-        ${{ contains(github.event.head_commit.message, '[test-sapling-wasm-prove-output]') && 'wasm-prove-output'
+        ${{ contains(github.event.head_commit.message, '[test-sapling-prepared-reuse]') && 'prepared-reuse'
+            || (contains(github.event.head_commit.message, '[test-sapling-wasm-prove-output]') && 'wasm-prove-output'
             || (contains(github.event.head_commit.message, '[test-sapling-published-lean]') && 'published-lean'
                 || (contains(github.event.head_commit.message, '[test-sapling-published-bridges]') && 'published-bridges'
                     || (contains(github.event.head_commit.message, '[test-sapling-published-loader]') && 'published-loader'
                         || (contains(github.event.head_commit.message, '[test-sapling-native-prove-output]') && 'native-prove'
                             || (contains(github.event.head_commit.message, '[test-sapling-wasm-verify]') && 'wasm'
-                                || (contains(github.event.head_commit.message, '[test-sapling-native-verify]') && 'native' || 'ceremony')))))) }}
+                                || (contains(github.event.head_commit.message, '[test-sapling-native-verify]') && 'native' || 'ceremony'))))))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -47,6 +49,7 @@ jobs:
             published-bridges) features=(--features published-bridges) ;;
             published-lean) features=(--features published-lean) ;;
             wasm-prove-output) features=(--features wasm-prove-output) ;;
+            prepared-reuse) features=(--features prepared-reuse) ;;
             *) echo 'Invalid Sapling verification mode' >&2; exit 1 ;;
           esac
           run_dir="$(mktemp -d "$RUNNER_TEMP/sapling-output.XXXXXXXX")"
@@ -55,13 +58,14 @@ jobs:
           expected="$run_dir/expected"
           trap 'rm -rf -- "$run_dir"' EXIT
           if [[ "$SAPLING_VERIFY_MODE" == wasm || "$SAPLING_VERIFY_MODE" == published-bridges ||
-                "$SAPLING_VERIFY_MODE" == published-lean || "$SAPLING_VERIFY_MODE" == wasm-prove-output ]]; then
+                "$SAPLING_VERIFY_MODE" == published-lean || "$SAPLING_VERIFY_MODE" == wasm-prove-output ||
+                "$SAPLING_VERIFY_MODE" == prepared-reuse ]]; then
             wasm_options=()
             if [[ "$SAPLING_VERIFY_MODE" == published-bridges ]]; then
               wasm_options=(--published)
             elif [[ "$SAPLING_VERIFY_MODE" == published-lean ]]; then
               wasm_options=(--published-lean)
-            elif [[ "$SAPLING_VERIFY_MODE" == wasm-prove-output ]]; then
+            elif [[ "$SAPLING_VERIFY_MODE" == wasm-prove-output || "$SAPLING_VERIFY_MODE" == prepared-reuse ]]; then
               wasm_options=(--prove-output)
             fi
             bash ../wasm-verify/prepare-node.sh "$run_dir/wasm" "${wasm_options[@]}"
@@ -76,7 +80,6 @@ jobs:
             exit 1
           fi
           cargo +stable run --locked --release "${features[@]}" -- "$parameter_file" > "$stdout"
-          cat "$stdout"
           cat > "$expected" <<'EXPECTED'
           Authenticated Sapling Output ceremony parameters
           Matched 5 canonical Sapling Output public inputs
@@ -104,7 +107,17 @@ jobs:
           elif [[ "$SAPLING_VERIFY_MODE" == wasm-prove-output ]]; then
             printf '%s\n' 'Created a 192-byte Sapling Output proof through WASM and cross-verified it with 160 public input bytes' >> "$expected"
           fi
+          if [[ "$SAPLING_VERIFY_MODE" == prepared-reuse ]]; then
+            cat > "$expected" <<'EXPECTED'
+          Authenticated Sapling Output ceremony parameters
+          Matched 5 canonical Sapling Output public inputs
+          Verified two 192-byte Sapling Output proofs with 160 public input bytes from one authenticated native C owner
+          Verified two 192-byte Sapling Output proofs with 160 public input bytes from one authenticated generated WASM owner and checked its release
+          Verified all four Sapling Output proofs with official and lean verifiers and rejected the changed canonical cm.u
+          EXPECTED
+          fi
           if ! cmp -s "$stdout" "$expected"; then
             echo "Unexpected Sapling Output verification markers in $SAPLING_VERIFY_MODE mode" >&2
             exit 1
           fi
+          cat "$stdout"

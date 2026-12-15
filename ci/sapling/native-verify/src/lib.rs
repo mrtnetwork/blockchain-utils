@@ -437,11 +437,15 @@ mod output;
 mod rng;
 #[cfg(feature = "output-prove")]
 pub use output::prove_output;
+#[cfg(all(feature = "output-prove", feature = "published-setter"))]
+pub use output::prove_output_repeated;
 
 #[cfg(feature = "spend-prove")]
 mod spend;
 #[cfg(feature = "spend-prove")]
 pub use spend::prove_spend;
+#[cfg(all(feature = "spend-prove", feature = "published-setter"))]
+pub use spend::prove_spend_repeated;
 
 #[cfg(feature = "published-lean")]
 #[path = "../../lean_verifying_key.rs"]

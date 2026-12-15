@@ -7,6 +7,8 @@
 
 use alloc::boxed::Box;
 use bu_groth16::groth16::ZcashParameters;
+#[cfg(any(feature = "output-prove", feature = "spend-prove"))]
+use bu_zcash::sapling::{verify_with_scalars, SaplingProvingParameters};
 #[cfg(feature = "published-setter")]
 use bu_zcash::sapling::{load_published_parameters, SaplingParameterKind};
 use bu_zcash::sapling::{
@@ -23,10 +25,22 @@ pub const BU_SAPLING_ERR_KIND: i32 = 7;
 
 /// Opaque loaded-params handle (spend or output ceremony parameters).
 pub struct BuSaplingParams {
+    #[cfg(any(feature = "output-prove", feature = "spend-prove"))]
+    inner: SaplingProvingParameters,
+    #[cfg(not(any(feature = "output-prove", feature = "spend-prove")))]
     inner: ZcashParameters,
     is_spend: bool,
 }
 
+#[cfg(any(feature = "output-prove", feature = "spend-prove"))]
+fn new_params_handle(inner: ZcashParameters, is_spend: bool) -> *mut BuSaplingParams {
+    Box::into_raw(Box::new(BuSaplingParams {
+        inner: SaplingProvingParameters::from_decoded(inner),
+        is_spend,
+    }))
+}
+
+#[cfg(not(any(feature = "output-prove", feature = "spend-prove")))]
 fn new_params_handle(inner: ZcashParameters, is_spend: bool) -> *mut BuSaplingParams {
     Box::into_raw(Box::new(BuSaplingParams { inner, is_spend }))
 }
@@ -179,7 +193,12 @@ pub unsafe extern "C" fn bu_sapling_verify(
             }
             match bu_zcash::sapling::parse_input_scalars(&limbs) {
                 Ok(scalars) => {
-                    match bu_zcash::sapling::verify_spend_with_params(params, &proof_arr, &scalars) {
+                    #[cfg(any(feature = "output-prove", feature = "spend-prove"))]
+                    let result = verify_with_scalars(params.verifying_key(), &proof_arr, &scalars);
+                    #[cfg(not(any(feature = "output-prove", feature = "spend-prove")))]
+                    let result =
+                        bu_zcash::sapling::verify_spend_with_params(params, &proof_arr, &scalars);
+                    match result {
                         Ok(()) => BU_SAPLING_OK,
                         Err(_) => BU_SAPLING_ERR_VERIFY,
                     }
@@ -205,7 +224,12 @@ pub unsafe extern "C" fn bu_sapling_verify(
             }
             match bu_zcash::sapling::parse_input_scalars(&limbs) {
                 Ok(scalars) => {
-                    match bu_zcash::sapling::verify_output_with_params(params, &proof_arr, &scalars) {
+                    #[cfg(any(feature = "output-prove", feature = "spend-prove"))]
+                    let result = verify_with_scalars(params.verifying_key(), &proof_arr, &scalars);
+                    #[cfg(not(any(feature = "output-prove", feature = "spend-prove")))]
+                    let result =
+                        bu_zcash::sapling::verify_output_with_params(params, &proof_arr, &scalars);
+                    match result {
                         Ok(()) => BU_SAPLING_OK,
                         Err(_) => BU_SAPLING_ERR_VERIFY,
                     }

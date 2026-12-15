@@ -47,7 +47,8 @@ mod prove_api;
 #[cfg(feature = "native-prove-abi")]
 pub use prove_api::{
     build_output_witness, build_spend_witness, prove_output_with_params, prove_spend_with_params,
-    SaplingOutputBytes, SaplingSpendBytes, MAX_AUTH_PATH, OUTPUT_WITNESS_PACKED_LEN,
+    SaplingOutputBytes, SaplingProvingParameters, SaplingSpendBytes, MAX_AUTH_PATH,
+    OUTPUT_WITNESS_PACKED_LEN,
     SPEND_WITNESS_PACKED_LEN,
 };
 

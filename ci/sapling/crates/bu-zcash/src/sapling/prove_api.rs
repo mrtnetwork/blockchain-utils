@@ -6,13 +6,14 @@ use bu_curves::curve::bls::Scalar;
 use bu_curves::curve::jubjub::JubJubPoint;
 use bu_curves::curve::traits::CurvePoint;
 use bu_groth16::groth16::{
-    draw_bls_prover_randomness, Groth16Error, Groth16Result, ZcashParameters, ZcashProofBytes,
+    draw_bls_prover_randomness, Groth16Error, Groth16Result, Proof, ProvingKeyBls, VerifyingKey,
+    ZcashParameters, ZcashProofBytes,
 };
 
 use super::prove_keys::{compute_ivk, compute_nk, compute_pk_d};
 use super::prover::{
-    prove_output_under_ceremony_params_with_randomness,
-    prove_spend_under_ceremony_params_with_randomness,
+    prove_output_under_ceremony_params_with_randomness, prove_output_with_proving_key_and_randomness,
+    prove_spend_under_ceremony_params_with_randomness, prove_spend_with_proving_key_and_randomness,
 };
 use super::spend::{OutputWitness, SpendWitness};
 use super::{GROTH_PROOF_SIZE, MAX_OUTPUT_VERIFY_INPUTS, MAX_SPEND_VERIFY_INPUTS};
@@ -135,22 +136,7 @@ pub fn prove_spend_with_params(
         &r,
         &s,
     )?;
-    if public.len() != MAX_SPEND_VERIFY_INPUTS {
-        return Err(Groth16Error::InputLength);
-    }
-    let bytes = ZcashProofBytes::encode(&proof)?;
-    let mut inputs = [Scalar::from_bytes_le(&[0u8; 32]).map_err(|_| Groth16Error::InvalidScalar)?;
-        MAX_SPEND_VERIFY_INPUTS];
-    for (i, p) in public.iter().take(MAX_SPEND_VERIFY_INPUTS).enumerate() {
-        inputs[i] = *p;
-    }
-    Ok((
-        SaplingProveOutput {
-            proof: bytes,
-            public_inputs: public,
-        },
-        inputs,
-    ))
+    encode_proof(&proof, public)
 }
 
 /// Prove Output under loaded ceremony `params`.
@@ -162,15 +148,63 @@ pub fn prove_output_with_params(
     let (r, s) = draw_bls_prover_randomness()?;
     let (proof, public) =
         prove_output_under_ceremony_params_with_randomness(params.clone(), w, &r, &s)?;
-    if public.len() != MAX_OUTPUT_VERIFY_INPUTS {
+    encode_proof(&proof, public)
+}
+
+/// Reusable full Sapling proving parameters. The query tables move from the
+/// decoded parameters into one proving key that can serve multiple proofs.
+pub struct SaplingProvingParameters {
+    key: ProvingKeyBls,
+}
+
+impl SaplingProvingParameters {
+    /// Prepare parameters after the caller has applied the desired loading
+    /// policy, such as authenticating a published ceremony file.
+    pub fn from_decoded(params: ZcashParameters) -> Self {
+        Self {
+            key: params.into_proving_key(),
+        }
+    }
+
+    /// Borrow the verifying key for proofs made with these parameters.
+    pub fn verifying_key(&self) -> &VerifyingKey {
+        &self.key.vk
+    }
+
+    /// Prove a full-depth Spend with fresh blinders and the stored queries.
+    pub fn prove_spend(
+        &self,
+        witness: &SpendWitness,
+    ) -> Groth16Result<(SaplingProveOutput, [Scalar; MAX_SPEND_VERIFY_INPUTS])> {
+        let (r, s) = draw_bls_prover_randomness()?;
+        let (proof, public) =
+            prove_spend_with_proving_key_and_randomness(&self.key, witness, SPEND_FULL_DEPTH, &r, &s)?;
+        encode_proof(&proof, public)
+    }
+
+    /// Prove an Output with fresh blinders and the stored queries.
+    pub fn prove_output(
+        &self,
+        witness: &OutputWitness,
+    ) -> Groth16Result<(SaplingProveOutput, [Scalar; MAX_OUTPUT_VERIFY_INPUTS])> {
+        let (r, s) = draw_bls_prover_randomness()?;
+        let (proof, public) =
+            prove_output_with_proving_key_and_randomness(&self.key, witness, &r, &s)?;
+        encode_proof(&proof, public)
+    }
+}
+
+fn encode_proof<const N: usize>(
+    proof: &Proof,
+    public: Vec<Scalar>,
+) -> Groth16Result<(SaplingProveOutput, [Scalar; N])> {
+    if public.len() != N {
         return Err(Groth16Error::InputLength);
     }
-    let bytes = ZcashProofBytes::encode(&proof)?;
-    let mut inputs = [Scalar::from_bytes_le(&[0u8; 32]).map_err(|_| Groth16Error::InvalidScalar)?;
-        MAX_OUTPUT_VERIFY_INPUTS];
-    for (i, p) in public.iter().take(MAX_OUTPUT_VERIFY_INPUTS).enumerate() {
-        inputs[i] = *p;
-    }
+    let bytes = ZcashProofBytes::encode(proof)?;
+    let mut inputs =
+        [Scalar::from_bytes_le(&[0u8; 32]).map_err(|_| Groth16Error::InvalidScalar)?; N];
+    inputs.copy_from_slice(&public);
     Ok((
         SaplingProveOutput {
             proof: bytes,

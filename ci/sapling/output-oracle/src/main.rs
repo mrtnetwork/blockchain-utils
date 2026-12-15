@@ -3,6 +3,7 @@ use std::{env, fs::File, io::Read, path::Path};
 use anyhow::{anyhow, ensure, Context, Result};
 use bls12_381::{Bls12, Scalar as ReferenceScalar};
 use bu_core::{encoding::hex::decode, rng::ChaCha20Rng};
+#[cfg(not(any(feature = "native-prove", feature = "wasm-prove-output")))]
 use bu_curves::curve::bls::Scalar as ProductScalar;
 use bu_groth16::groth16::{Groth16Error, VerifyingKey as ProductVerifyingKey, ZcashProofBytes};
 #[cfg(not(any(feature = "native-prove", feature = "wasm-prove-output")))]
@@ -38,7 +39,7 @@ const PARAMETER_BYTES: usize = 3_592_860;
 #[cfg(not(feature = "published-loader"))]
 const PARAMETER_BLAKE2B_512: &str = "657e3d38dbb5cb5e7dd2970e8b03d69b4787dd907285b5a7f0790dcc8072f60bf593b32cc2d1c030e00ff5ae64bf84c5c3beb84ddc841d48264b4a171744d028";
 const PROOF_BYTES: usize = 192;
-#[cfg(not(feature = "wasm-prove-output"))]
+#[cfg(any(not(feature = "wasm-prove-output"), feature = "prepared-reuse"))]
 const PRODUCT_FIXTURE_SEED: [u8; 32] = [0x91; 32];
 #[cfg(feature = "wasm-prove-output")]
 const WASM_FIXTURE_SEED: [u8; 32] = [0x73; 32];
@@ -188,10 +189,12 @@ fn verify_proof_wire(
     let official_public = official_scalars(public_le)?;
     groth16::verify_proof(official_key, &official, &official_public)
         .with_context(|| format!("official verification of {writer} proof"))?;
+    #[cfg(not(feature = "prepared-reuse"))]
     println!("Verified 192-byte {writer} Sapling Output proof with official verifier");
 
     verify_output(product_key, wire, &product_inputs(public_le))
         .map_err(|error| anyhow!("product verification of {writer} proof: {error:?}"))?;
+    #[cfg(not(feature = "prepared-reuse"))]
     println!("Verified 192-byte {writer} Sapling Output proof with product verifier");
 
     let mut changed_public = official_public;
@@ -308,10 +311,33 @@ fn main() -> Result<()> {
         drop(native_params);
         sapling_native_verify::prove_output(&parameters, &native_witness, &PRODUCT_FIXTURE_SEED)?
     };
-    #[cfg(feature = "wasm-prove-output")]
+    #[cfg(all(feature = "wasm-prove-output", not(feature = "prepared-reuse")))]
     let (native_wire, native_public_le) = {
         drop(native_params);
         wasm_prove::prove(&parameters, native_witness, &WASM_FIXTURE_SEED)?
+    };
+    #[cfg(feature = "prepared-reuse")]
+    let (native_wire, native_public_le) = {
+        drop(native_params);
+        let c_proofs = sapling_native_verify::prove_output_repeated(
+            &parameters, &native_witness, &PRODUCT_FIXTURE_SEED,
+        )?;
+        let wasm_proofs = wasm_prove::prove_repeated(&parameters, native_witness, &WASM_FIXTURE_SEED)?;
+        let expected = PUBLIC_INPUTS.map(decoded::<32>);
+        let proof_statements = [c_proofs[0], c_proofs[1], wasm_proofs[0], wasm_proofs[1]];
+        for (index, (wire, limbs)) in proof_statements.iter().enumerate() {
+            ensure!(
+                *limbs == expected,
+                "prepared Output proof public inputs differ from fixture"
+            );
+            ensure!(
+                *wire != official_wire
+                    && proof_statements[..index].iter().all(|(other, _)| other != wire),
+                "prepared Output proof reused fixture randomness"
+            );
+            verify_proof_wire("repeated", wire, &official_key, &native_key, expected)?;
+        }
+        wasm_proofs[0]
     };
     ensure!(
         official_wire != native_wire,
@@ -343,6 +369,7 @@ fn main() -> Result<()> {
         &native_key,
         public_le,
     )?;
+    #[cfg(not(feature = "prepared-reuse"))]
     verify_proof_wire(
         "product",
         &native_wire,
@@ -350,7 +377,9 @@ fn main() -> Result<()> {
         &native_key,
         public_le,
     )?;
+    #[cfg(not(feature = "prepared-reuse"))]
     println!("Rejected altered Sapling Output public input with both verifiers for both proofs");
+    #[cfg(not(feature = "prepared-reuse"))]
     println!("Verified Sapling Output ceremony interoperability");
     #[cfg(all(
         feature = "native-verify",
@@ -383,9 +412,15 @@ fn main() -> Result<()> {
     }
     #[cfg(all(feature = "native-prove", not(feature = "wasm-prove-output")))]
     println!("Created a 192-byte Sapling Output proof through native C ABI and cross-verified it with 160 public input bytes");
-    #[cfg(feature = "wasm-prove-output")]
+    #[cfg(all(feature = "wasm-prove-output", not(feature = "prepared-reuse")))]
     println!("Created a 192-byte Sapling Output proof through WASM and cross-verified it with 160 public input bytes");
-    #[cfg(feature = "published-loader")]
+    #[cfg(all(feature = "published-loader", not(feature = "prepared-reuse")))]
     println!("Validated published Sapling Output parameter tables and verified both proofs with the lean key");
+    #[cfg(feature = "prepared-reuse")]
+    {
+        println!("Verified two 192-byte Sapling Output proofs with 160 public input bytes from one authenticated native C owner");
+        println!("Verified two 192-byte Sapling Output proofs with 160 public input bytes from one authenticated generated WASM owner and checked its release");
+        println!("Verified all four Sapling Output proofs with official and lean verifiers and rejected the changed canonical cm.u");
+    }
     Ok(())
 }
