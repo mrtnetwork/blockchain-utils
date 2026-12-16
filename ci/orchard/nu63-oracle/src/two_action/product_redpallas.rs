@@ -93,6 +93,28 @@ pub fn pallas_verify(
     sig: &Signature,
     base: &PallasPoint,
 ) -> bool {
+    pallas_verify_inner(pk_bytes, message, sig, base, true)
+}
+
+/// Orchard RedPallas checks canonical encodings and the signature equation.
+/// Its Action decoder enforces nonidentity spend authorization keys.
+#[cfg(feature = "signed-v6")]
+pub(crate) fn pallas_orchard_verify(
+    pk_bytes: &[u8; 32],
+    message: &[u8],
+    sig: &Signature,
+    base: &PallasPoint,
+) -> bool {
+    pallas_verify_inner(pk_bytes, message, sig, base, false)
+}
+
+fn pallas_verify_inner(
+    pk_bytes: &[u8; 32],
+    message: &[u8],
+    sig: &Signature,
+    base: &PallasPoint,
+    reject_identity_r_or_zero_s: bool,
+) -> bool {
     let mut r_b = [0u8; 32];
     let mut s_b = [0u8; 32];
     r_b.copy_from_slice(&sig[0..32]);
@@ -100,13 +122,13 @@ pub fn pallas_verify(
     let Ok(r) = from_bytes_pasta(&r_b) else {
         return false;
     };
-    if r.ct_is_identity() == 1 {
+    if reject_identity_r_or_zero_s && r.ct_is_identity() == 1 {
         return false;
     }
     let Ok(s) = pallas_scalar_from_le32(&s_b) else {
         return false;
     };
-    if s.is_zero() {
+    if reject_identity_r_or_zero_s && s.is_zero() {
         return false;
     }
     let Ok(pk) = from_bytes_pasta(pk_bytes) else {

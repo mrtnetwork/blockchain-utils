@@ -34,7 +34,7 @@ use orchard::{
         FullViewingKey, OutgoingViewingKey, Scope, SpendAuthorizingKey, SpendValidatingKey,
         SpendingKey,
     },
-    note::TransmittedNoteCiphertext,
+    note::{ExtractedNoteCommitment, TransmittedNoteCiphertext},
     note_encryption::{OrchardDomain, OrchardNoteEncryption},
     primitives::redpallas::{Binding, SigningKey, VerificationKey},
     value::{ValueCommitTrapdoor, ValueCommitment},
@@ -127,24 +127,33 @@ fn check_ordered_statements<T: Authorization>(
     Ok(())
 }
 
-fn check_recovered_outputs(
-    bundle: &Bundle<Authorized, i64>,
+fn check_recovered_outputs<V>(
+    bundle: &Bundle<Authorized, V>,
     fvk: &FullViewingKey,
     ovk: &OutgoingViewingKey,
     fixtures: &[ActionFixture; ACTIONS],
-) -> Result<()> {
+) -> Result<[ExtractedNoteCommitment; ACTIONS]> {
     let ivk = fvk.to_ivk(Scope::External);
     let wrong_ivk = fvk.to_ivk(Scope::Internal);
     let wrong_ovk = fvk.to_ovk(Scope::Internal);
+    let mut recovered = Vec::with_capacity(ACTIONS);
     for (index, (fixture, memo)) in fixtures.iter().zip(MEMOS).enumerate() {
-        for (note, recipient, actual_memo) in [
+        let action = bundle
+            .actions()
+            .get(index)
+            .context("missing Orchard output action")?;
+        for (key_index, (note, recipient, actual_memo)) in [
             bundle
                 .decrypt_output_with_key(index, &ivk)
                 .context("incoming output decryption failed")?,
             bundle
                 .recover_output_with_ovk(index, ovk)
                 .context("outgoing output recovery failed")?,
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let cmx = ExtractedNoteCommitment::from(note.commitment());
             ensure!(
                 note.version() == NoteVersion::V2
                     && note.recipient() == fixture.output.recipient()
@@ -152,9 +161,13 @@ fn check_recovered_outputs(
                     && note.value() == fixture.output.value()
                     && note.rho() == fixture.output.rho()
                     && note.rseed().as_bytes() == fixture.output.rseed().as_bytes()
+                    && cmx.to_bytes() == action.cmx().to_bytes()
                     && actual_memo == memo,
                 "wrong recovered Orchard V2 output"
             );
+            if key_index == 0 {
+                recovered.push(cmx);
+            }
         }
         ensure!(
             bundle.decrypt_output_with_key(index, &wrong_ivk).is_none()
@@ -162,7 +175,9 @@ fn check_recovered_outputs(
             "unrelated viewing key recovered an output"
         );
     }
-    Ok(())
+    recovered
+        .try_into()
+        .map_err(|_| anyhow!("wrong recovered output count"))
 }
 
 fn product_binding_key(bundle: &Bundle<Authorized, i64>) -> Result<[u8; 32]> {
@@ -311,11 +326,25 @@ pub(crate) fn run() -> Result<()> {
     )
     .context("invalid authorized Orchard V3 bundle")?;
     check_ordered_statements(&bundle, &limbs)?;
+    #[cfg(not(feature = "signed-v6"))]
     check_recovered_outputs(&bundle, &fvk, &ovk, &fixtures)?;
     ensure!(
         commitment == <[u8; 32]>::from(bundle.commitment(TxVersion::V6)?),
         "authorization changed the Orchard V6 effects commitment"
     );
+
+    #[cfg(feature = "signed-v6")]
+    if cfg!(feature = "signed-v6") {
+        return signed_v6::verify(
+            bundle,
+            &reference_verifier,
+            &limbs,
+            message,
+            &fvk,
+            &ovk,
+            &fixtures,
+        );
+    }
 
     #[cfg(not(feature = "signed-v6"))]
     {
@@ -366,11 +395,6 @@ pub(crate) fn run() -> Result<()> {
             && !pallas_binding_verify(&bvk, &wrong_message, &binding_signature),
         "product binding equation or signature decision disagreed with fixture"
     );
-
-    #[cfg(feature = "signed-v6")]
-    if cfg!(feature = "signed-v6") {
-        return signed_v6::verify(bundle, &reference_verifier, &limbs, message);
-    }
 
     println!("Matched two ordered Orchard V3 Action statements at one shared checked anchor");
     println!("Recovered both Orchard V2 outputs with the incoming and outgoing viewing keys");

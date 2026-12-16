@@ -82,6 +82,8 @@ jobs:
           Verified the Orchard proof and V6 Shielded RedPallas authorizations with official and product implementations
           Matched official and product V6 digest triples for canonical, changed-anchor and changed-memo wires
           Rejected truncated, trailing and reserved-flag V6 encodings
+          Recovered both V6 Orchard outputs and matched their synthetic depth-32 positions, paths and root
+          Verified the signed V6 wire with the product guard and rejected altered anchors, memos and signatures
           EXPECTED
           elif [[ "$ORCHARD_NU63_ACTION_MODE" == authorized-bundle ]]; then
             cat > "$expected" <<'EXPECTED'

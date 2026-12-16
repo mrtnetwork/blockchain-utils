@@ -1,8 +1,11 @@
-//! Source-exact V6 digest path projected from `bu-zcash/src/transaction.rs`.
-//! The Orchard dev oracle uses the inherited Pallas and BLAKE2b projection.
+//! Source-exact V6 digest and authorization entry points, selected from the product.
+//! This signed-only module uses the inherited product Pallas, BLAKE2b and Halo2 projection.
 
 use bu_core::{error::{Error, Result}, hash::blake2b::Blake2b};
 use bu_curves::curve::pallas::{Fe as PallasBase, PallasPoint};
+
+mod v6_orchard;
+pub use v6_orchard::V6OrchardVerifier;
 
 const MAX_TRANSACTION_BYTES: usize = 2_000_000;
 const MAX_COMPACT_SIZE: u64 = 0x0200_0000;
@@ -38,7 +41,10 @@ pub struct V6TransactionDigests {
 /// Proofs and signatures are hashed as serialized. Transaction consensus and
 /// authorization require separate validation.
 pub fn v6_transaction_digests(transaction: &[u8]) -> Result<V6TransactionDigests> {
-    let (txid, orchard_auth) = parse_v6_digests(transaction)?;
+    let (txid, orchard) = parse_v6_digests(transaction)?;
+    let orchard_auth = orchard.map_or([&[][..]; 3], |bundle| {
+        [bundle.proof, bundle.signatures, bundle.effects.anchor]
+    });
     Ok(V6TransactionDigests {
         txid,
         auth_digest: digest(
@@ -62,7 +68,7 @@ pub fn v6_shielded_signature_digest(transaction: &[u8]) -> Result<[u8; 32]> {
     parse_v6_digests(transaction).map(|(txid, _)| txid)
 }
 
-fn parse_v6_digests(transaction: &[u8]) -> Result<([u8; 32], [&[u8]; 3])> {
+fn parse_v6_digests(transaction: &[u8]) -> Result<([u8; 32], Option<OrchardV6Bundle<'_>>)> {
     if transaction.len() > MAX_TRANSACTION_BYTES {
         return Err(Error::InvalidLength);
     }
@@ -85,7 +91,7 @@ fn parse_v6_digests(transaction: &[u8]) -> Result<([u8; 32], [&[u8]; 3])> {
             return Err(Error::Unsupported);
         }
     }
-    let (orchard, orchard_auth) = orchard_v6_digests(&mut remaining)?;
+    let (orchard_digest, orchard) = orchard_v6_digests(&mut remaining)?;
     if compact_size(&mut remaining)? != 0 {
         return Err(Error::Unsupported);
     }
@@ -99,17 +105,25 @@ fn parse_v6_digests(transaction: &[u8]) -> Result<([u8; 32], [&[u8]; 3])> {
             &digest(b"ZTxIdHeadersHash", &[header]),
             &digest(b"ZTxIdTranspaHash", &[]),
             &digest(b"ZTxIdSaplingHash", &[]),
-            &orchard,
+            &orchard_digest,
             &digest(b"ZTxIdIronwd_H_v6", &[]),
         ],
     );
-    Ok((txid, orchard_auth))
+    Ok((txid, orchard))
 }
 
-fn orchard_v6_digests<'a>(remaining: &mut &'a [u8]) -> Result<([u8; 32], [&'a [u8]; 3])> {
+struct OrchardV6Bundle<'a> {
+    effects: OrchardEffects<'a>,
+    proof: &'a [u8],
+    signatures: &'a [u8],
+}
+
+fn orchard_v6_digests<'a>(
+    remaining: &mut &'a [u8],
+) -> Result<([u8; 32], Option<OrchardV6Bundle<'a>>)> {
     let actions = compact_size(remaining)?;
     if actions == 0 {
-        return Ok((digest(b"ZTxIdOrchardH_v6", &[]), [&[]; 3]));
+        return Ok((digest(b"ZTxIdOrchardH_v6", &[]), None));
     }
 
     let effects = OrchardEffects::read(remaining, actions)?;
@@ -134,7 +148,11 @@ fn orchard_v6_digests<'a>(remaining: &mut &'a [u8]) -> Result<([u8; 32], [&'a [u
                 effects.balance,
             ],
         ),
-        [proof, signatures, effects.anchor],
+        Some(OrchardV6Bundle {
+            effects,
+            proof,
+            signatures,
+        }),
     ))
 }
 
