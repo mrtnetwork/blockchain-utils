@@ -16,7 +16,8 @@ jobs:
           || contains(github.event.head_commit.message, '[test-orchard-nu63-cross-address]')
           || contains(github.event.head_commit.message, '[test-orchard-nu63-two-action]')
           || contains(github.event.head_commit.message, '[test-orchard-nu63-two-action-transports]')
-          || contains(github.event.head_commit.message, '[test-orchard-nu63-authorized-bundle]') }}
+          || contains(github.event.head_commit.message, '[test-orchard-nu63-authorized-bundle]')
+          || contains(github.event.head_commit.message, '[test-orchard-nu63-signed-v6]') }}
     env:
       ORCHARD_NU63_ACTION_MODE: >-
         ${{ contains(github.event.head_commit.message, '[test-orchard-nu63-c-result]')
@@ -33,6 +34,8 @@ jobs:
                 && 'two-action-transports')
             || (contains(github.event.head_commit.message, '[test-orchard-nu63-authorized-bundle]')
                 && 'authorized-bundle')
+            || (contains(github.event.head_commit.message, '[test-orchard-nu63-signed-v6]')
+                && 'signed-v6')
             || 'official' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -53,6 +56,7 @@ jobs:
             two-action-native) features=(--features two-action-native) ;;
             two-action-transports) features=(--features two-action-transports) ;;
             authorized-bundle) features=(--features authorized-bundle) ;;
+            signed-v6) features=(--features signed-v6) ;;
             *) echo 'Invalid Orchard NU6.3 Action mode' >&2; exit 1 ;;
           esac
           run_dir="$(mktemp -d "$RUNNER_TEMP/orchard-nu63-action.XXXXXXXX")"
@@ -72,7 +76,14 @@ jobs:
             exit 1
           fi
           expected="$run_dir/expected"
-          if [[ "$ORCHARD_NU63_ACTION_MODE" == authorized-bundle ]]; then
+          if [[ "$ORCHARD_NU63_ACTION_MODE" == signed-v6 ]]; then
+            cat > "$expected" <<'EXPECTED'
+          Round-tripped one canonical 9,166-byte NU6.3 V6 transaction with two Orchard V3 Actions
+          Verified the Orchard proof and V6 Shielded RedPallas authorizations with official and product implementations
+          Matched official and product V6 digest triples for canonical, changed-anchor and changed-memo wires
+          Rejected truncated, trailing and reserved-flag V6 encodings
+          EXPECTED
+          elif [[ "$ORCHARD_NU63_ACTION_MODE" == authorized-bundle ]]; then
             cat > "$expected" <<'EXPECTED'
           Matched two ordered Orchard V3 Action statements at one shared checked anchor
           Recovered both Orchard V2 outputs with the incoming and outgoing viewing keys

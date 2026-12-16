@@ -1,4 +1,7 @@
-//! Synthetic Orchard V3 bundle authorization over a fixture-local message.
+//! Orchard V3 authorization for the shared restricted two-Action fixture.
+
+#[cfg(feature = "signed-v6")]
+mod signed_v6;
 
 use super::product_redpallas::{pallas_auth_verify, pallas_binding_verify};
 use super::{
@@ -7,6 +10,7 @@ use super::{
 };
 
 use anyhow::{anyhow, ensure, Context, Result};
+#[cfg(not(feature = "signed-v6"))]
 use bu_core::hash::blake2b::Blake2b;
 use bu_curves::curve::{
     pallas::{from_bytes_pasta, to_bytes_pasta, PallasPoint, Scalar},
@@ -246,15 +250,19 @@ pub(crate) fn run() -> Result<()> {
         "Orchard V6 effects commitment omits action order or encrypted memo"
     );
 
-    // V6 places the anchor outside the effects component. Bind it explicitly to
-    // the effects under a fixture domain; these bytes are not a transaction sighash.
-    let mut test_message = Blake2b::new(32, None, None, Some(b"OrchV3BundleTest"));
-    test_message.update(&commitment);
-    test_message.update(&anchor.to_bytes());
-    let message = test_message.finalize_256();
+    #[cfg(feature = "signed-v6")]
+    let (message, signing_seed) = (signed_v6::effects_sighash(&effect)?, [0x92; 32]);
+    #[cfg(not(feature = "signed-v6"))]
+    let (message, signing_seed) = {
+        // Bind the effects and anchor under the bundle-only fixture domain.
+        let mut test_message = Blake2b::new(32, None, None, Some(b"OrchV3BundleTest"));
+        test_message.update(&commitment);
+        test_message.update(&anchor.to_bytes());
+        (test_message.finalize_256(), [0x82; 32])
+    };
 
     let spend_key = SpendAuthorizingKey::from(&sk);
-    let mut sign_rng = ChaCha20Rng::from_seed([0x82; 32]);
+    let mut sign_rng = ChaCha20Rng::from_seed(signing_seed);
     let sign = |index: usize, rng: &mut ChaCha20Rng| {
         let key = spend_key.randomize(&fixtures[index].alpha);
         ensure!(
@@ -309,12 +317,15 @@ pub(crate) fn run() -> Result<()> {
         "authorization changed the Orchard V6 effects commitment"
     );
 
-    let mut official = BatchValidator::new(&reference_verifier);
-    official.add_bundle(&bundle, message)?;
-    ensure!(
-        official.validate(ChaCha20Rng::from_seed([0x83; 32])),
-        "official batch verifier rejected the proof or RedPallas authorizations"
-    );
+    #[cfg(not(feature = "signed-v6"))]
+    {
+        let mut official = BatchValidator::new(&reference_verifier);
+        official.add_bundle(&bundle, message)?;
+        ensure!(
+            official.validate(ChaCha20Rng::from_seed([0x83; 32])),
+            "official batch verifier rejected the proof or RedPallas authorizations"
+        );
+    }
     let product = DefaultOrchardVerifier::build(&DefaultCryptoContext, product_version, CIRCUIT_K)
         .map_err(|error| anyhow!("product verifier build: {error:?}"))?;
     ensure!(
@@ -328,12 +339,15 @@ pub(crate) fn run() -> Result<()> {
     );
     let mut wrong_message = message;
     wrong_message[0] ^= 1;
-    let mut official_wrong = BatchValidator::new(&reference_verifier);
-    official_wrong.add_bundle(&bundle, wrong_message)?;
-    ensure!(
-        !official_wrong.validate(ChaCha20Rng::from_seed([0x84; 32])),
-        "official batch verifier accepted a changed fixture message"
-    );
+    #[cfg(not(feature = "signed-v6"))]
+    {
+        let mut official_wrong = BatchValidator::new(&reference_verifier);
+        official_wrong.add_bundle(&bundle, wrong_message)?;
+        ensure!(
+            !official_wrong.validate(ChaCha20Rng::from_seed([0x84; 32])),
+            "official batch verifier accepted a changed fixture message"
+        );
+    }
     for (index, action) in bundle.actions().iter().enumerate() {
         let rk = action.rk().into();
         let sig = action.authorization().into();
@@ -352,6 +366,11 @@ pub(crate) fn run() -> Result<()> {
             && !pallas_binding_verify(&bvk, &wrong_message, &binding_signature),
         "product binding equation or signature decision disagreed with fixture"
     );
+
+    #[cfg(feature = "signed-v6")]
+    if cfg!(feature = "signed-v6") {
+        return signed_v6::verify(bundle, &reference_verifier, &limbs, message);
+    }
 
     println!("Matched two ordered Orchard V3 Action statements at one shared checked anchor");
     println!("Recovered both Orchard V2 outputs with the incoming and outgoing viewing keys");
